@@ -79,13 +79,7 @@ class DbUnique extends Command
 
     protected function quoteIdentifier(string $identifier): string
     {
-        $driver = $this->resolveDriver();
-
-        if ($driver === 'pgsql' || $driver === 'sqlite') {
-            return '"' . str_replace('"', '""', $identifier) . '"';
-        }
-
-        return '`' . str_replace('`', '``', $identifier) . '`';
+        return $this->quoteSqlIdentifier($identifier);
     }
 
     /**

@@ -33,7 +33,12 @@ trait ResolvesDatabaseRelations
             );
         } else {
             // MySQL / MariaDB — FULL TABLES returns Table_type: BASE TABLE | VIEW
-            $stmt = $pdo->query("SHOW FULL TABLES FROM `{$dbName}`");
+            // F-60: quote schema identifier (embedded backticks doubled).
+            $nameError = $this->validateServerDatabaseName($dbName);
+            if ($nameError !== null) {
+                return false;
+            }
+            $stmt = $pdo->query('SHOW FULL TABLES FROM ' . $this->quoteSqlIdentifier($dbName));
         }
 
         if ($stmt === false) {
@@ -201,10 +206,7 @@ trait ResolvesDatabaseRelations
 
     protected function dropRelationSql(string $name, string $kind): string
     {
-        $driver = $this->resolveDriver();
-        $quoted = $driver === 'pgsql' || $driver === 'sqlite'
-            ? '"' . str_replace('"', '""', $name) . '"'
-            : '`' . str_replace('`', '``', $name) . '`';
+        $quoted = $this->quoteSqlIdentifier($name);
 
         if ($kind === 'view') {
             return "DROP VIEW {$quoted}";

@@ -52,6 +52,13 @@ class DbInit extends Command
                 return $this->initializeSqliteDatabase($dbName);
             }
 
+            $nameError = $this->validateServerDatabaseName($dbName);
+            if ($nameError !== null) {
+                $this->warning($nameError);
+
+                return false;
+            }
+
             $pdo = $this->openServerRootConnection();
             if (!$pdo) {
                 return false;
@@ -80,19 +87,17 @@ class DbInit extends Command
     /**
      * Build CREATE DATABASE SQL for MySQL / PostgreSQL.
      *
-     * Provisional F-60: MySQL backticks do not escape embedded backtick characters in $dbName.
+     * F-60: identifiers are always driver-quoted; embedded MySQL backticks / PG quotes are doubled.
      */
     protected function buildCreateDatabaseSql(string $dbName): string
     {
-        $driver = $this->resolveDriver();
+        $quoted = $this->quoteSqlIdentifier($dbName);
 
-        if ($driver === 'pgsql') {
-            $escaped = str_replace('"', '""', $dbName);
-
-            return "CREATE DATABASE \"{$escaped}\"";
+        if ($this->resolveDriver() === 'pgsql') {
+            return 'CREATE DATABASE ' . $quoted;
         }
 
-        return "CREATE DATABASE IF NOT EXISTS `{$dbName}`";
+        return 'CREATE DATABASE IF NOT EXISTS ' . $quoted;
     }
 
     /**
@@ -100,6 +105,11 @@ class DbInit extends Command
      */
     protected function initializeDatabase(PDO $pdo, string $dbName): void
     {
+        $nameError = $this->validateServerDatabaseName($dbName);
+        if ($nameError !== null) {
+            throw new \RuntimeException($nameError);
+        }
+
         $driver = $this->resolveDriver();
 
         if ($driver === 'pgsql') {
@@ -111,7 +121,11 @@ class DbInit extends Command
             }
         }
 
-        $pdo->exec($this->buildCreateDatabaseSql($dbName));
+        // Distinguish false (failure) from 0 (success with zero affected rows).
+        $result = $pdo->exec($this->buildCreateDatabaseSql($dbName));
+        if ($result === false) {
+            throw new \RuntimeException('Failed to create database (PDO::exec returned false)');
+        }
     }
 
     /**
