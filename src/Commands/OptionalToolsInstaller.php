@@ -18,9 +18,19 @@ use Gemvc\CLI\Command;
  * - Config writes preserve existing files/symlinks; exclusive create for new files.
  * - Optional failures warn and return; never {@see Command::error()} / process exit.
  * - Accurate partial-success messaging; Pest init refuses non-empty / unsafe tests dirs.
+ *
+ * Phase 7d (F-96): additive per-tool session outcomes via {@see getOptionalToolsSessionOutcomes()}.
+ * Existing void public/protected signatures are preserved; unset outcomes are never success.
  */
 class OptionalToolsInstaller extends Command
 {
+    private const TOOL_PHPSTAN = 'phpstan';
+    private const TOOL_PHPUNIT = 'phpunit';
+    private const TOOL_PEST = 'pest';
+
+    /** @var list<string> */
+    private const SESSION_TOOLS = [self::TOOL_PHPSTAN, self::TOOL_PHPUNIT, self::TOOL_PEST];
+
     private string $basePath;
     private string $packagePath;
     private bool $nonInteractive = false;
@@ -46,11 +56,19 @@ class OptionalToolsInstaller extends Command
      */
     protected ?string $lastConfigOutcome = null;
 
+    /**
+     * F-96 session outcomes keyed by tool name (phpstan|phpunit|pest).
+     *
+     * @var array<string, array{status: string, reason: string|null}>
+     */
+    private array $sessionOutcomes = [];
+
     public function __construct(string $basePath, string $packagePath, bool $nonInteractive = false)
     {
         $this->basePath = $basePath;
         $this->packagePath = $packagePath;
         $this->nonInteractive = $nonInteractive;
+        $this->resetOptionalToolsSessionOutcomes();
     }
 
     /**
@@ -70,14 +88,46 @@ class OptionalToolsInstaller extends Command
      */
     public function offerOptionalTools(): void
     {
+        $this->resetOptionalToolsSessionOutcomes();
+
         if ($this->nonInteractive) {
             $this->info('Skipped optional tools installation (non-interactive mode)');
+            $this->recordToolOutcome(self::TOOL_PHPSTAN, 'skipped', 'non_interactive');
+            $this->recordToolOutcome(self::TOOL_PHPUNIT, 'skipped', 'non_interactive');
+            $this->recordToolOutcome(self::TOOL_PEST, 'skipped', 'non_interactive');
 
             return;
         }
 
         $this->offerPhpstanInstallation();
         $this->offerTestingFrameworkInstallation();
+    }
+
+    /**
+     * F-96: per-tool session outcomes for the latest {@see offerOptionalTools()} session
+     * (or subsequent direct install* updates). Unset/not_attempted is never success.
+     *
+     * @return array{
+     *   phpstan: array{status: string, reason: string|null},
+     *   phpunit: array{status: string, reason: string|null},
+     *   pest: array{status: string, reason: string|null}
+     * }
+     */
+    public function getOptionalToolsSessionOutcomes(): array
+    {
+        $out = [];
+        foreach (self::SESSION_TOOLS as $tool) {
+            $entry = $this->sessionOutcomes[$tool] ?? ['status' => 'not_attempted', 'reason' => null];
+            $status = $entry['status'];
+            $reason = $entry['reason'];
+            $out[$tool] = [
+                'status' => $status !== '' ? $status : 'not_attempted',
+                'reason' => is_string($reason) && $reason !== '' ? $reason : null,
+            ];
+        }
+
+        /** @var array{phpstan: array{status: string, reason: string|null}, phpunit: array{status: string, reason: string|null}, pest: array{status: string, reason: string|null}} $out */
+        return $out;
     }
 
     /**
@@ -96,6 +146,7 @@ class OptionalToolsInstaller extends Command
         $choice = $this->readStdinLine();
         if ($choice === false) {
             $this->info('PHPStan installation skipped (no input)');
+            $this->recordToolOutcome(self::TOOL_PHPSTAN, 'skipped', 'eof');
 
             return;
         }
@@ -104,6 +155,7 @@ class OptionalToolsInstaller extends Command
             $this->installPhpstan();
         } else {
             $this->info('PHPStan installation skipped');
+            $this->recordToolOutcome(self::TOOL_PHPSTAN, 'skipped', 'user_decline');
         }
     }
 
@@ -126,6 +178,8 @@ class OptionalToolsInstaller extends Command
         $choice = $this->readStdinLine();
         if ($choice === false) {
             $this->info('Testing framework installation skipped (no input)');
+            $this->recordToolOutcome(self::TOOL_PHPUNIT, 'skipped', 'eof');
+            $this->recordToolOutcome(self::TOOL_PEST, 'skipped', 'eof');
 
             return;
         }
@@ -139,9 +193,13 @@ class OptionalToolsInstaller extends Command
                 break;
             case '3':
                 $this->info('Testing framework installation skipped');
+                $this->recordToolOutcome(self::TOOL_PHPUNIT, 'skipped', 'user_decline');
+                $this->recordToolOutcome(self::TOOL_PEST, 'skipped', 'user_decline');
                 break;
             default:
                 $this->warning('Invalid choice. Testing framework installation skipped.');
+                $this->recordToolOutcome(self::TOOL_PHPUNIT, 'skipped', 'invalid_choice');
+                $this->recordToolOutcome(self::TOOL_PEST, 'skipped', 'invalid_choice');
                 break;
         }
     }
@@ -190,6 +248,7 @@ class OptionalToolsInstaller extends Command
             $this->runComposerCommand('require --dev phpstan/phpstan');
         } catch (\Throwable $e) {
             $this->warning('PHPStan package installation failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PHPSTAN, 'failed', 'package_install_failed');
 
             return;
         }
@@ -199,6 +258,7 @@ class OptionalToolsInstaller extends Command
             $this->copyPhpstanConfig();
         } catch (\Throwable $e) {
             $this->warning('PHPStan package installed, but configuration failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PHPSTAN, 'partial', 'configuration_failed');
 
             return;
         }
@@ -214,6 +274,8 @@ class OptionalToolsInstaller extends Command
                 'PHPStan package installed, but configuration status could not be confirmed.'
             ),
         };
+
+        $this->recordSessionFromConfigOutcome(self::TOOL_PHPSTAN, $this->lastConfigOutcome);
     }
 
     /**
@@ -226,6 +288,7 @@ class OptionalToolsInstaller extends Command
             $this->runComposerCommand('require --dev phpunit/phpunit');
         } catch (\Throwable $e) {
             $this->warning('PHPUnit package installation failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PHPUNIT, 'failed', 'package_install_failed');
 
             return;
         }
@@ -235,6 +298,7 @@ class OptionalToolsInstaller extends Command
             $this->createPhpunitConfig();
         } catch (\Throwable $e) {
             $this->warning('PHPUnit package installed, but configuration failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PHPUNIT, 'partial', 'configuration_failed');
 
             return;
         }
@@ -247,6 +311,8 @@ class OptionalToolsInstaller extends Command
                 'PHPUnit package installed, but configuration status could not be confirmed.'
             ),
         };
+
+        $this->recordSessionFromConfigOutcome(self::TOOL_PHPUNIT, $this->lastConfigOutcome);
     }
 
     /**
@@ -259,6 +325,7 @@ class OptionalToolsInstaller extends Command
             $this->runComposerCommand('require --dev pestphp/pest');
         } catch (\Throwable $e) {
             $this->warning('Pest package installation failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PEST, 'failed', 'package_install_failed');
 
             return;
         }
@@ -268,12 +335,14 @@ class OptionalToolsInstaller extends Command
             $this->initializePest();
         } catch (\Throwable $e) {
             $this->warning('Pest package installed, but initialization failed: ' . $e->getMessage());
+            $this->recordToolOutcome(self::TOOL_PEST, 'partial', 'initialization_failed');
 
             return;
         }
 
         if ($this->lastPestInitOutcome === 'initialized') {
             $this->info('Pest installed successfully (initialized).');
+            $this->recordToolOutcome(self::TOOL_PEST, 'completed', 'initialized');
 
             return;
         }
@@ -281,6 +350,7 @@ class OptionalToolsInstaller extends Command
         if ($this->lastPestInitOutcome === 'skipped') {
             $this->info('Pest package installed; automatic initialization was skipped for safety.');
             $this->emitPestManualGuidance();
+            $this->recordToolOutcome(self::TOOL_PEST, 'partial', 'initialization_skipped');
 
             return;
         }
@@ -288,6 +358,47 @@ class OptionalToolsInstaller extends Command
         // Unset outcome (e.g. empty subclass override) is never treated as success (F-78).
         $this->warning('Pest package installed, but initialization status could not be confirmed.');
         $this->emitPestManualGuidance();
+        $this->recordToolOutcome(self::TOOL_PEST, 'unconfirmed', 'initialization_unconfirmed');
+    }
+
+    /**
+     * Reset F-96 session outcomes to not_attempted (called at each offerOptionalTools session).
+     */
+    private function resetOptionalToolsSessionOutcomes(): void
+    {
+        $this->sessionOutcomes = [];
+        foreach (self::SESSION_TOOLS as $tool) {
+            $this->sessionOutcomes[$tool] = ['status' => 'not_attempted', 'reason' => null];
+        }
+    }
+
+    /**
+     * @param 'not_attempted'|'skipped'|'completed'|'partial'|'failed'|'unconfirmed' $status
+     */
+    private function recordToolOutcome(string $tool, string $status, ?string $reason = null): void
+    {
+        if (!in_array($tool, self::SESSION_TOOLS, true)) {
+            return;
+        }
+
+        $this->sessionOutcomes[$tool] = [
+            'status' => $status,
+            'reason' => $reason !== null && $reason !== '' ? $reason : null,
+        ];
+    }
+
+    /**
+     * Map internal config outcome to F-96 session status + sanitized reason.
+     */
+    private function recordSessionFromConfigOutcome(string $tool, ?string $configOutcome): void
+    {
+        match ($configOutcome) {
+            'created' => $this->recordToolOutcome($tool, 'completed', 'configuration_created'),
+            'preserved' => $this->recordToolOutcome($tool, 'completed', 'configuration_preserved'),
+            'skipped_missing_template' => $this->recordToolOutcome($tool, 'partial', 'configuration_template_missing'),
+            'failed' => $this->recordToolOutcome($tool, 'partial', 'configuration_failed'),
+            default => $this->recordToolOutcome($tool, 'unconfirmed', 'configuration_unconfirmed'),
+        };
     }
 
     /**
