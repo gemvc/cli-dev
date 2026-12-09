@@ -11,6 +11,10 @@
         <testsuite name="feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <!-- Opt-in: GEMVC_CROSS_PACKAGE=1 and phpunit with testsuite cross-package. -->
+        <testsuite name="cross-package">
+            <directory>tests/Integration</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>

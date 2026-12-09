@@ -43,7 +43,7 @@ final class SetAdminFeatureTest extends FeatureTestCase
         $result = $this->runCommand($this->interactiveSetAdmin());
 
         $this->assertFalse($result->success);
-        $this->assertStringContainsString('Users already exist', $result->output);
+        $this->assertStringContainsString('users already exist', $result->output);
     }
 
     public function testHandlesForbiddenResponse(): void

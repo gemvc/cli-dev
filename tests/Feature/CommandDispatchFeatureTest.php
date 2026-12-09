@@ -73,6 +73,6 @@ final class CommandDispatchFeatureTest extends FeatureTestCase
         });
 
         $this->assertTrue($result->success);
-        $this->assertStringContainsString('ADMIN_PASSWORD="dispatch-secret"', (string) file_get_contents($this->projectRoot . '/.env'));
+        $this->assertStringContainsString("ADMIN_PASSWORD='dispatch-secret'", (string) file_get_contents($this->projectRoot . '/.env'));
     }
 }

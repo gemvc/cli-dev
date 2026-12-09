@@ -27,7 +27,7 @@ final class AdminFeatureTest extends FeatureTestCase
         $this->assertTrue($result->success);
 
         $env = (string) file_get_contents($this->projectRoot . '/.env');
-        $this->assertStringContainsString('ADMIN_PASSWORD="feature-secret"', $env);
+        $this->assertStringContainsString("ADMIN_PASSWORD='feature-secret'", $env);
     }
 
     public function testSetPasswordFailsWhenEnvFileMissing(): void
@@ -93,7 +93,7 @@ final class AdminFeatureTest extends FeatureTestCase
         });
 
         $this->assertTrue($result->success);
-        $this->assertStringContainsString('ADMIN_PASSWORD="runner-secret"', (string) file_get_contents($this->projectRoot . '/.env'));
+        $this->assertStringContainsString("ADMIN_PASSWORD='runner-secret'", (string) file_get_contents($this->projectRoot . '/.env'));
     }
 
     public function testSetPasswordReplacesExistingAdminPassword(): void
@@ -112,7 +112,7 @@ final class AdminFeatureTest extends FeatureTestCase
         });
 
         $this->assertTrue($result->success);
-        $this->assertStringContainsString('ADMIN_PASSWORD="new-secret"', (string) file_get_contents($this->projectRoot . '/.env'));
+        $this->assertStringContainsString("ADMIN_PASSWORD='new-secret'", (string) file_get_contents($this->projectRoot . '/.env'));
         $this->assertStringNotContainsString('old', (string) file_get_contents($this->projectRoot . '/.env'));
     }
 }

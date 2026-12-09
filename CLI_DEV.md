@@ -72,6 +72,25 @@ vendor/bin/gemvc admin:setpassword
 vendor/bin/gemvc admin:setadmin
 ```
 
+Trusted local operators only (filesystem + database credentials).
+
+`admin:setpassword` writes the exact key `ADMIN_PASSWORD` using Symfony-Dotenv-compatible quoting
+(single-quoted when the password has no apostrophe; concatenated `'…'"'"'…'` segments when it does).
+Passwords with NUL/CR/LF are rejected. Leading/trailing spaces are preserved.
+Assignment updates use a statement scanner so text inside unrelated multiline values is not rewritten;
+keys are matched case-sensitively (`admin_password` is left alone).
+POSIX writes use an exclusive temp file at mode `0600`, then `rename`. Rename replaces the inode, so
+ownership becomes that of the temp file (usually the CLI user), not the previous owner. Intentionally
+read-only destinations and destination owners other than the current uid are refused when detectable.
+Final mode `0600` means a PHP runtime under a different system user cannot read `.env` unless operators
+align those users deliberately — this command will not broaden permissions. Concurrent malicious
+filesystem races are out of scope. On Windows, password input may be visible; POSIX mode/ownership
+claims do not apply.
+
+`admin:setadmin` refuses to create an administrator unless a fail-closed empty `users`
+table check succeeds (verified twice: before prompts and immediately before create).
+A residual check-then-insert race remains; application `firstAdminUser()` is defense-in-depth.
+
 ## Optional tools (during init)
 
 When `gemvc/cli-dev` is installed, `gemvc init` may offer PHPStan / PHPUnit / Pest via `OptionalToolsInstaller`.

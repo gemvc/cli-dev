@@ -334,7 +334,7 @@ final class AdditionalCoverageTest extends CommandTestCase
             }
         };
 
-        $this->assertTrue($command->execute());
+        $this->assertFalse($command->execute());
     }
 
     public function testOptionalToolsInstallerPhpstanConfigAlreadyExists(): void
@@ -652,7 +652,7 @@ final class AdditionalCoverageTest extends CommandTestCase
         file_put_contents($path, "APP_ENV=local\nOTHER=1\n");
         $command = $this->makeCommand(AdminSetpassword::class, [], []);
         $this->assertTrue($this->invokeMethod($command, 'updateEnvFile', [$path, 'secret']));
-        $this->assertStringContainsString('ADMIN_PASSWORD="secret"', (string) file_get_contents($path));
+        $this->assertStringContainsString("ADMIN_PASSWORD='secret'", (string) file_get_contents($path));
     }
 
     public function testSetAdminHandlesUserTablePrepareFailure(): void

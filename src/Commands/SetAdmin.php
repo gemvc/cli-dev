@@ -27,20 +27,32 @@ class SetAdmin extends Command
         return $input !== false ? trim($input) : '';
     }
 
-    protected function readPassword(string $prompt): string
+    /**
+     * @return string|null null on EOF/failure; only the line terminator is stripped
+     */
+    protected function readPassword(string $prompt): ?string
     {
         echo $prompt;
 
+        $hidden = false;
         if (DIRECTORY_SEPARATOR !== '\\' && function_exists('shell_exec')) {
-            shell_exec('stty -echo');
-            $password = trim(fgets(STDIN) ?: '');
-            shell_exec('stty echo');
-            echo "\n";
-
-            return $password;
+            shell_exec('stty -echo 2>/dev/null');
+            $hidden = true;
         }
 
-        return trim(fgets(STDIN) ?: '');
+        try {
+            $line = fgets(STDIN);
+            if ($line === false) {
+                return null;
+            }
+
+            return preg_replace("/(?:\r\n|\n|\r)\z/", '', $line) ?? $line;
+        } finally {
+            if ($hidden) {
+                shell_exec('stty echo 2>/dev/null');
+                echo "\n";
+            }
+        }
     }
 
     protected function isValidEmail(string $email): bool
@@ -201,32 +213,81 @@ class SetAdmin extends Command
         }
     }
 
-    protected function ensureNoExistingUsers(): bool
+    /**
+     * Parse a COUNT(*) row into a verified non-negative integer user count.
+     *
+     * Accepts int 0 and canonical digit strings "0", "1", …
+     * Rejects null, bool, float, negative, scientific notation, missing fields.
+     *
+     * @return int|null null when the payload is unverifiable (fail closed)
+     */
+    protected function parseVerifiedUserCount(mixed $result): ?int
+    {
+        if (!is_array($result) || !array_key_exists('count', $result)) {
+            return null;
+        }
+
+        $raw = $result['count'];
+        if (is_int($raw)) {
+            return $raw >= 0 ? $raw : null;
+        }
+        if (is_string($raw) && preg_match('/^(0|[1-9][0-9]*)$/', $raw) === 1) {
+            return (int) $raw;
+        }
+
+        return null;
+    }
+
+    /**
+     * Query existing users with fail-closed semantics.
+     *
+     * @return int|null Verified count, or null when the check cannot be trusted
+     */
+    protected function queryExistingUserCount(): ?int
     {
         try {
             $pdo = DbConnect::connect();
             if ($pdo === null) {
-                $this->error("Cannot connect to database to check existing users");
-                return false;
+                return null;
             }
 
-            $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM users");
+            $stmt = $pdo->prepare('SELECT COUNT(*) as count FROM users');
             if ($stmt === false) {
-                $this->error("Failed to prepare query to count users");
-                return false;
+                return null;
             }
 
-            $stmt->execute();
+            $executed = $stmt->execute();
+            if ($executed !== true) {
+                return null;
+            }
+
             $result = $stmt->fetch();
-            $userCount = (is_array($result) && isset($result['count']) && is_numeric($result['count'])) ? (int) $result['count'] : 0;
 
-            if ($userCount > 0) {
-                $this->error("Cannot perform this operation: Users already exist in the database (count: {$userCount})");
-                $this->error("This command can only be used when the database is empty for security reasons.");
-                return false;
-            }
-        } catch (\Exception $e) {
-            $this->warning("Could not check user count: " . $e->getMessage());
+            return $this->parseVerifiedUserCount($result);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Administrator creation must not proceed unless count is verified as zero.
+     *
+     * @phpstan-impure Depends on live database state (re-checked after prompts).
+     */
+    protected function ensureNoExistingUsers(): bool
+    {
+        $userCount = $this->queryExistingUserCount();
+        if ($userCount === null) {
+            $this->warning('Could not verify whether users already exist. Aborting administrator creation for safety.');
+
+            return false;
+        }
+
+        if ($userCount > 0) {
+            $this->warning('Cannot perform this operation: users already exist in the database.');
+            $this->warning('This command can only be used when the users table is empty.');
+
+            return false;
         }
 
         return true;
@@ -256,17 +317,23 @@ class SetAdmin extends Command
             }
         }
 
-        $password = '';
-        while ($password === '') {
-            $password = $this->readPassword("Enter admin password: ");
+        $password = null;
+        while ($password === null || $password === '') {
+            $password = $this->readPassword('Enter admin password: ');
+            if ($password === null) {
+                $this->warning('Failed to read password');
+
+                return null;
+            }
             if ($password === '') {
-                $this->warning("Password cannot be empty. Please try again.");
+                $this->warning('Password cannot be empty. Please try again.');
             }
         }
 
-        $confirmPassword = $this->readPassword("Confirm admin password: ");
-        if ($password !== $confirmPassword) {
-            $this->error("Passwords do not match");
+        $confirmPassword = $this->readPassword('Confirm admin password: ');
+        if ($confirmPassword === null || $password !== $confirmPassword) {
+            $this->warning('Passwords do not match');
+
             return null;
         }
 
@@ -327,9 +394,15 @@ class SetAdmin extends Command
                 return false;
             }
 
+            // Second fail-closed check immediately before create (narrows TOCTOU; does not eliminate it).
+            if (!$this->ensureNoExistingUsers()) {
+                return false;
+            }
+
             return $this->createAdminUser($details['name'], $details['email'], $details['password']);
         } catch (\Exception $e) {
-            $this->error("Failed to create admin user: " . $e->getMessage());
+            $this->warning('Failed to create admin user');
+
             return false;
         }
     }
