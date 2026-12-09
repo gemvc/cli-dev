@@ -400,6 +400,7 @@ final class AdditionalCoverageTest extends CommandTestCase
 
             protected function initializePest(): void
             {
+                $this->lastPestInitOutcome = 'initialized';
             }
         };
 

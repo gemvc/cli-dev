@@ -31,8 +31,20 @@ class OptionalToolsInstaller extends Command
     /** Sanitized exit code for {@see handleComposerFailure()} (F-73). */
     private int $lastComposerExitCode = 1;
 
-    /** @var 'initialized'|'skipped'|null */
-    private ?string $lastPestInitOutcome = null;
+    /**
+     * Recorded by {@see initializePest()} (or subclass overrides). Unset never counts as success (F-78).
+     *
+     * @var 'initialized'|'skipped'|null
+     */
+    protected ?string $lastPestInitOutcome = null;
+
+    /**
+     * Recorded by {@see copyPhpstanConfig()} / {@see createPhpunitConfig()} (or subclass overrides).
+     * Unset never counts as success (F-78).
+     *
+     * @var 'created'|'preserved'|'failed'|'skipped_missing_template'|null
+     */
+    protected ?string $lastConfigOutcome = null;
 
     public function __construct(string $basePath, string $packagePath, bool $nonInteractive = false)
     {
@@ -183,20 +195,24 @@ class OptionalToolsInstaller extends Command
         }
 
         try {
-            $outcome = $this->copyPhpstanConfig();
+            $this->lastConfigOutcome = null;
+            $this->copyPhpstanConfig();
         } catch (\Throwable $e) {
             $this->warning('PHPStan package installed, but configuration failed: ' . $e->getMessage());
 
             return;
         }
 
-        match ($outcome) {
+        match ($this->lastConfigOutcome) {
             'created' => $this->info('PHPStan installed successfully (configuration created).'),
             'preserved' => $this->info('PHPStan installed successfully (existing configuration preserved).'),
             'skipped_missing_template' => $this->warning(
                 'PHPStan package installed, but configuration was not created (template missing). Add phpstan.neon manually.'
             ),
             'failed' => $this->warning('PHPStan package installed, but configuration failed.'),
+            default => $this->warning(
+                'PHPStan package installed, but configuration status could not be confirmed.'
+            ),
         };
     }
 
@@ -215,17 +231,21 @@ class OptionalToolsInstaller extends Command
         }
 
         try {
-            $outcome = $this->createPhpunitConfig();
+            $this->lastConfigOutcome = null;
+            $this->createPhpunitConfig();
         } catch (\Throwable $e) {
             $this->warning('PHPUnit package installed, but configuration failed: ' . $e->getMessage());
 
             return;
         }
 
-        match ($outcome) {
+        match ($this->lastConfigOutcome) {
             'created' => $this->info('PHPUnit installed successfully (configuration created).'),
             'preserved' => $this->info('PHPUnit installed successfully (existing configuration preserved).'),
             'failed' => $this->warning('PHPUnit package installed, but configuration failed.'),
+            default => $this->warning(
+                'PHPUnit package installed, but configuration status could not be confirmed.'
+            ),
         };
     }
 
@@ -252,6 +272,12 @@ class OptionalToolsInstaller extends Command
             return;
         }
 
+        if ($this->lastPestInitOutcome === 'initialized') {
+            $this->info('Pest installed successfully (initialized).');
+
+            return;
+        }
+
         if ($this->lastPestInitOutcome === 'skipped') {
             $this->info('Pest package installed; automatic initialization was skipped for safety.');
             $this->emitPestManualGuidance();
@@ -259,8 +285,9 @@ class OptionalToolsInstaller extends Command
             return;
         }
 
-        // 'initialized', or a subclass override that left outcome unset (compatible empty override).
-        $this->info('Pest installed successfully (initialized).');
+        // Unset outcome (e.g. empty subclass override) is never treated as success (F-78).
+        $this->warning('Pest package installed, but initialization status could not be confirmed.');
+        $this->emitPestManualGuidance();
     }
 
     /**
@@ -531,18 +558,18 @@ class OptionalToolsInstaller extends Command
 
     /**
      * Copy PHPStan configuration (preserve existing / refuse symlink / exclusive create).
-     *
-     * @return 'created'|'preserved'|'failed'|'skipped_missing_template'
+     * Records {@see $lastConfigOutcome}; protected signature remains void (F-78).
      */
-    protected function copyPhpstanConfig(): string
+    protected function copyPhpstanConfig(): void
     {
         $sourceConfig = $this->packagePath . '/src/startup/common/phpstan.neon';
         $targetConfig = $this->basePath . '/phpstan.neon';
 
         if (!is_file($sourceConfig) || is_link($sourceConfig)) {
             $this->warning('PHPStan configuration template not found: ' . $sourceConfig);
+            $this->lastConfigOutcome = 'skipped_missing_template';
 
-            return 'skipped_missing_template';
+            return;
         }
 
         $sourceContent = file_get_contents($sourceConfig);
@@ -558,8 +585,7 @@ class OptionalToolsInstaller extends Command
         if ($outcome === 'created') {
             $this->info('PHPStan configuration copied: ' . $targetConfig);
         }
-
-        return $outcome;
+        $this->lastConfigOutcome = $outcome;
     }
 
     protected function getPhpunitConfigTemplate(): string
@@ -585,9 +611,10 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
-     * @return 'created'|'preserved'|'failed'
+     * Create PHPUnit configuration (preserve existing / refuse symlink / exclusive create).
+     * Records {@see $lastConfigOutcome}; protected signature remains void (F-78).
      */
-    protected function createPhpunitConfig(): string
+    protected function createPhpunitConfig(): void
     {
         $targetConfig = $this->basePath . '/phpunit.xml';
         $outcome = $this->writeNewConfigFile(
@@ -603,8 +630,7 @@ class OptionalToolsInstaller extends Command
             $testsDir = $this->basePath . '/tests';
             $this->createDirectoryIfNotExists($testsDir);
         }
-
-        return $outcome;
+        $this->lastConfigOutcome = $outcome;
     }
 
     /**
@@ -636,8 +662,9 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
-     * Exclusive create + verify (F-39 / F-75). Never truncates an existing path.
-     * Cleanup unlinks only when the path still refers to the inode this operation created.
+     * Exclusive create + verify (F-39 / F-75 / F-79). Never truncates an existing path.
+     * Ownership for cleanup is taken from {@see fstat()} on the open handle, then verified
+     * against a fresh path {@see stat()} before unlink.
      */
     protected function writeExclusiveFile(string $path, string $content): bool
     {
@@ -650,7 +677,7 @@ class OptionalToolsInstaller extends Command
             return false;
         }
 
-        $identity = $this->fileIdentity($path);
+        $identity = $this->handleIdentity($handle);
         $this->afterExclusiveOpen($path, $handle);
 
         $written = $this->exclusiveWriteChunk($handle, $content);
@@ -700,11 +727,15 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
+     * Identity of the file referenced by an open exclusive-create handle (F-79).
+     *
+     * @param resource $handle
+     *
      * @return array{dev: int|string, ino: int|string}|null
      */
-    private function fileIdentity(string $path): ?array
+    private function handleIdentity($handle): ?array
     {
-        $stat = @lstat($path);
+        $stat = @fstat($handle);
         if ($stat === false) {
             return null;
         }
@@ -713,7 +744,7 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
-     * @param array{dev: int|string, ino: int|string}|null $identityAtCreate
+     * @param array{dev: int|string, ino: int|string}|null $identityAtCreate from {@see handleIdentity()}
      */
     private function unlinkOwnedExclusiveCreate(string $path, ?array $identityAtCreate): void
     {
@@ -724,8 +755,9 @@ class OptionalToolsInstaller extends Command
         if (is_link($path)) {
             return;
         }
-        $now = $this->fileIdentity($path);
-        if ($now === null) {
+        clearstatcache(true, $path);
+        $now = @stat($path);
+        if ($now === false) {
             return;
         }
         if ($now['dev'] !== $identityAtCreate['dev'] || $now['ino'] !== $identityAtCreate['ino']) {

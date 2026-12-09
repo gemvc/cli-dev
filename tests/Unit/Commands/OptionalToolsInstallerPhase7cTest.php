@@ -491,8 +491,92 @@ final class OptionalToolsInstallerPhase7cTest extends CommandTestCase
     {
         mkdir($this->projectRoot . '/phpunit.xml', 0777, true);
         $installer = $this->makeInstaller();
-        $outcome = $this->invokeMethod($installer, 'createPhpunitConfig');
-        $this->assertSame('failed', $outcome);
+        $output = $this->captureOutput(fn () => $this->invokeMethod($installer, 'createPhpunitConfig'));
+        $this->assertStringContainsString('not a regular file', $output);
+        $ref = new \ReflectionProperty(OptionalToolsInstaller::class, 'lastConfigOutcome');
+        $this->assertSame('failed', $ref->getValue($installer));
+    }
+
+    public function testUnsetConfigOutcomeIsNeverSuccess(): void
+    {
+        file_put_contents($this->projectRoot . '/composer.json', '{}');
+        $bin = $this->writeFakeComposer(0, 'ok');
+        $this->setComposerBinary($bin);
+
+        $installer = new class($this->projectRoot, $this->packagePath) extends OptionalToolsInstaller {
+            use SuppressesCliExit;
+
+            protected function copyPhpstanConfig(): void
+            {
+                // Empty override leaves lastConfigOutcome unset.
+            }
+        };
+
+        $output = $this->captureOutput(static fn () => $installer->installPhpstan());
+        $this->assertStringContainsString('configuration status could not be confirmed', $output);
+        $this->assertStringNotContainsString('installed successfully', $output);
+    }
+
+    public function testUnsetPestInitOutcomeIsNeverSuccess(): void
+    {
+        file_put_contents($this->projectRoot . '/composer.json', '{}');
+        $bin = $this->writeFakeComposer(0, 'ok');
+        $this->setComposerBinary($bin);
+
+        $installer = new class($this->projectRoot, $this->packagePath) extends OptionalToolsInstaller {
+            use SuppressesCliExit;
+
+            protected function initializePest(): void
+            {
+                // Empty override leaves lastPestInitOutcome unset.
+            }
+        };
+
+        $output = $this->captureOutput(static fn () => $installer->installPest());
+        $this->assertStringContainsString('initialization status could not be confirmed', $output);
+        $this->assertStringNotContainsString('Pest installed successfully (initialized)', $output);
+        $this->assertStringContainsString('Configure Pest manually', $output);
+    }
+
+    public function testVoidConfigExtensionSignaturesPreserved(): void
+    {
+        $copy = new \ReflectionMethod(OptionalToolsInstaller::class, 'copyPhpstanConfig');
+        $create = new \ReflectionMethod(OptionalToolsInstaller::class, 'createPhpunitConfig');
+        $this->assertSame('void', (string) $copy->getReturnType());
+        $this->assertSame('void', (string) $create->getReturnType());
+    }
+
+    public function testExclusiveWriteCleanupUsesHandleFstatOwnership(): void
+    {
+        $installer = new class($this->projectRoot, $this->packagePath) extends OptionalToolsInstaller {
+            use SuppressesCliExit;
+
+            /** @var array{dev: int|string, ino: int|string}|null */
+            public ?array $capturedHandleIdentity = null;
+
+            protected function afterExclusiveOpen(string $path, $handle): void
+            {
+                $stat = fstat($handle);
+                if ($stat !== false) {
+                    $this->capturedHandleIdentity = ['dev' => $stat['dev'], 'ino' => $stat['ino']];
+                }
+            }
+
+            protected function exclusiveWriteChunk($handle, string $content): int|false
+            {
+                fwrite($handle, 'partial');
+
+                return 7;
+            }
+        };
+
+        try {
+            $this->invokeMethod($installer, 'createPhpunitConfig');
+            $this->fail('expected exception');
+        } catch (\RuntimeException) {
+            $this->assertNotNull($installer->capturedHandleIdentity);
+            $this->assertFileDoesNotExist($this->projectRoot . '/phpunit.xml');
+        }
     }
 
     public function testFailedExclusiveCreationReported(): void
