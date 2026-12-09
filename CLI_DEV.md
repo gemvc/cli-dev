@@ -111,6 +111,17 @@ A residual check-then-insert race remains; application `firstAdminUser()` is def
 
 When `gemvc/cli-dev` is installed, `gemvc init` may offer PHPStan / PHPUnit / Pest via `OptionalToolsInstaller`.
 
+Safety contract (Phase 7c):
+
+- Composer and Pest run as argv `proc_open` subprocesses (no shell strings, no parent `chdir`).
+- `COMPOSER_BINARY` is treated as an executable path only (not a shell command). An invalid override does not fall back to PATH discovery.
+- Existing `phpstan.neon` / `phpunit.xml` (including symlinks) are preserved; new files use exclusive create.
+- `pest --init` runs only when `tests/` is absent or a genuinely empty regular directory, and only when Pest/PHPUnit config markers are absent. Non-empty suites, symlinked `tests/`, and non-regular destinations are refused; package install may still succeed with manual-setup guidance.
+- Status messages distinguish package failure, config created/preserved/failed, and safe init skip (no undifferentiated success).
+- Optional failures warn and return; they do not call `Command::error()` / terminate the parent installer.
+- Non-interactive mode (`-n`) skips all optional prompts and installs.
+- Windows note: PATH launcher probing and executable-bit semantics differ; prefer an absolute `COMPOSER_BINARY` path in automation.
+
 ## Not in this package
 
 | Command | Package |

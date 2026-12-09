@@ -121,7 +121,7 @@ final class AdditionalCoverageTest extends CommandTestCase
         };
 
         $output = $this->captureOutput(static fn () => $installer->offerPhpstanInstallation());
-        $this->assertStringContainsString('PHPStan installation failed', $output);
+        $this->assertStringContainsString('PHPStan package installation failed', $output);
     }
 
     public function testOptionalToolsInstallerInstallsPhpunitChoice(): void
@@ -156,7 +156,7 @@ final class AdditionalCoverageTest extends CommandTestCase
             use SuppressesCliExit;
         };
         $output = $this->captureOutput(static fn () => $installer->installPest());
-        $this->assertStringContainsString('Pest installation failed', $output);
+        $this->assertStringContainsString('Pest package installation failed', $output);
     }
 
     public function testSetAdminSkipsDatabaseInitializationWhenDeclined(): void
@@ -800,14 +800,15 @@ final class AdditionalCoverageTest extends CommandTestCase
 
             protected function readStdinLine(): string|false
             {
-                $this->error('Failed to open stdin');
+                $this->warning('Failed to open stdin; skipping optional prompt');
 
                 return false;
             }
         };
 
-        $installer->offerPhpstanInstallation();
-        $this->assertTrue(true);
+        $output = $this->captureOutput(static fn () => $installer->offerPhpstanInstallation());
+        $this->assertStringContainsString('PHPStan installation skipped', $output);
+        $this->assertStringNotContainsString('installed successfully', $output);
     }
 
     public function testCreateServiceDetermineProjectRoot(): void
@@ -968,7 +969,7 @@ final class AdditionalCoverageTest extends CommandTestCase
         $output = $this->expectingPhpWarnings(
             fn () => $this->captureOutput(static fn () => $installer->installPhpunit())
         );
-        $this->assertStringContainsString('PHPUnit installation failed', $output);
+        $this->assertStringContainsString('PHPUnit package installed, but configuration failed', $output);
         chmod($readOnlyProject, 0755);
     }
 

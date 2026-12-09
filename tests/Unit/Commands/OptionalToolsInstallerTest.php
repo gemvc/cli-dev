@@ -40,7 +40,7 @@ final class OptionalToolsInstallerTest extends CommandTestCase
     public function testInstallPhpstanFailsWithoutComposerJson(): void
     {
         $output = $this->captureOutput(fn () => $this->makeInstaller()->installPhpstan());
-        $this->assertStringContainsString('PHPStan installation failed', $output);
+        $this->assertStringContainsString('PHPStan package installation failed', $output);
     }
 
     public function testInstallPhpunitCreatesConfig(): void

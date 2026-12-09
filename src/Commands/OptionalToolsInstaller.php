@@ -1,88 +1,111 @@
 <?php
 
-namespace Gemvc\CLI\Commands;
-use Gemvc\CLI\CliColor;
+declare(strict_types=1);
 
+namespace Gemvc\CLI\Commands;
+
+use Gemvc\CLI\CliColor;
 use Gemvc\CLI\Command;
 
 /**
  * Optional Tools Installer
- * 
+ *
  * Handles installation of optional development tools like PHPStan, PHPUnit, and Pest.
  * Follows Single Responsibility Principle - only handles tool installation.
+ *
+ * Phase 7c (F-38 / F-39 / F-40 / F-72–F-75):
+ * - Composer / Pest via argv {@see proc_open} (no shell strings, no parent chdir).
+ * - Config writes preserve existing files/symlinks; exclusive create for new files.
+ * - Optional failures warn and return; never {@see Command::error()} / process exit.
+ * - Accurate partial-success messaging; Pest init refuses non-empty / unsafe tests dirs.
  */
 class OptionalToolsInstaller extends Command
 {
     private string $basePath;
     private string $packagePath;
     private bool $nonInteractive = false;
-    
+
+    /** @var list<string>|null Cached Composer argv prefix for this installer instance */
+    private ?array $composerInvocation = null;
+
+    /** Sanitized exit code for {@see handleComposerFailure()} (F-73). */
+    private int $lastComposerExitCode = 1;
+
+    /** @var 'initialized'|'skipped'|null */
+    private ?string $lastPestInitOutcome = null;
+
     public function __construct(string $basePath, string $packagePath, bool $nonInteractive = false)
     {
         $this->basePath = $basePath;
         $this->packagePath = $packagePath;
         $this->nonInteractive = $nonInteractive;
     }
-    
+
     /**
-     * Required by Command abstract class
+     * Required by Command abstract class — not a dispatcher entry point.
      */
     public function execute(): bool
     {
-        $this->error("OptionalToolsInstaller should not be executed directly. Use offerOptionalTools() method instead.");
+        $this->warning(
+            'OptionalToolsInstaller should not be executed directly. Use offerOptionalTools() instead.'
+        );
+
         return false;
     }
-    
+
     /**
-     * Offer optional tools installation
+     * Offer optional tools installation.
      */
     public function offerOptionalTools(): void
     {
         if ($this->nonInteractive) {
-            $this->info("Skipped optional tools installation (non-interactive mode)");
+            $this->info('Skipped optional tools installation (non-interactive mode)');
+
             return;
         }
-        
+
         $this->offerPhpstanInstallation();
         $this->offerTestingFrameworkInstallation();
     }
-    
+
     /**
-     * Offer PHPStan installation
+     * Offer PHPStan installation.
      */
     public function offerPhpstanInstallation(): void
     {
         $this->displayToolInstallationPrompt(
-            "PHPStan Installation",
-            "Would you like to install PHPStan for static analysis?",
-            "PHPStan will help catch bugs and improve code quality",
-            "This will install phpstan/phpstan as a dev dependency"
+            'PHPStan Installation',
+            'Would you like to install PHPStan for static analysis?',
+            'PHPStan will help catch bugs and improve code quality',
+            'This will install phpstan/phpstan as a dev dependency'
         );
-        
+
         $this->write("\nInstall PHPStan? (y/N): ", CliColor::Blue);
         $choice = $this->readStdinLine();
         if ($choice === false) {
+            $this->info('PHPStan installation skipped (no input)');
+
             return;
         }
-        
+
         if (strtolower($choice) === 'y') {
             $this->installPhpstan();
         } else {
-            $this->info("PHPStan installation skipped");
+            $this->info('PHPStan installation skipped');
         }
     }
-    
+
     /**
-     * Offer testing framework installation
+     * Offer testing framework installation.
      */
     public function offerTestingFrameworkInstallation(): void
     {
         $this->displayToolInstallationPrompt(
-            "Testing Framework Installation",
-            "Would you like to install a testing framework?",
-            "Choose between PHPUnit (traditional) or Pest (modern & expressive)"
+            'Testing Framework Installation',
+            'Would you like to install a testing framework?',
+            'Choose between PHPUnit (traditional) or Pest (modern & expressive)'
         );
-        
+
         $this->write("\nChoose testing framework:\n", CliColor::Blue);
         $this->write("  [1] PHPUnit - Traditional PHP testing framework\n", CliColor::White);
         $this->write("  [2] Pest - Modern, expressive testing framework\n", CliColor::White);
@@ -90,9 +113,11 @@ class OptionalToolsInstaller extends Command
         $this->write("\nEnter choice (1-3): ", CliColor::Blue);
         $choice = $this->readStdinLine();
         if ($choice === false) {
+            $this->info('Testing framework installation skipped (no input)');
+
             return;
         }
-        
+
         switch ($choice) {
             case '1':
                 $this->installPhpunit();
@@ -101,191 +126,442 @@ class OptionalToolsInstaller extends Command
                 $this->installPest();
                 break;
             case '3':
-                $this->info("Testing framework installation skipped");
+                $this->info('Testing framework installation skipped');
                 break;
             default:
-                $this->warning("Invalid choice. Testing framework installation skipped.");
+                $this->warning('Invalid choice. Testing framework installation skipped.');
                 break;
         }
     }
-    
+
+    /**
+     * Read one stdin line. Returns false on open failure or EOF (F-40 — never terminates).
+     */
     protected function readStdinLine(): string|false
     {
         $handle = fopen('php://stdin', 'r');
         if ($handle === false) {
-            $this->error('Failed to open stdin');
+            $this->warning('Failed to open stdin; skipping optional prompt');
 
             return false;
         }
         $line = fgets($handle);
         fclose($handle);
 
-        return $line !== false ? trim($line) : '';
+        if ($line === false) {
+            return false;
+        }
+
+        return trim($line);
     }
 
     /**
-     * Display tool installation prompt
+     * Display tool installation prompt.
      */
-    protected function displayToolInstallationPrompt(string $title, string $question, string $description, string $additionalInfo = ''): void
-    {
+    protected function displayToolInstallationPrompt(
+        string $title,
+        string $question,
+        string $description,
+        string $additionalInfo = ''
+    ): void {
         $boxShow = new CliBoxShow();
         $boxShow->displayToolInstallationPrompt($title, $question, $description, $additionalInfo);
     }
-    
+
     /**
-     * Install PHPStan
+     * Install PHPStan (F-74 — accurate package vs configuration status).
      */
     public function installPhpstan(): void
     {
         try {
-            $this->info("Installing PHPStan...");
+            $this->info('Installing PHPStan...');
             $this->runComposerCommand('require --dev phpstan/phpstan');
-            $this->copyPhpstanConfig();
-            $this->info("PHPStan installed successfully!");
-        } catch (\Exception $e) {
-            $this->warning("PHPStan installation failed: " . $e->getMessage());
+        } catch (\Throwable $e) {
+            $this->warning('PHPStan package installation failed: ' . $e->getMessage());
+
+            return;
         }
+
+        try {
+            $outcome = $this->copyPhpstanConfig();
+        } catch (\Throwable $e) {
+            $this->warning('PHPStan package installed, but configuration failed: ' . $e->getMessage());
+
+            return;
+        }
+
+        match ($outcome) {
+            'created' => $this->info('PHPStan installed successfully (configuration created).'),
+            'preserved' => $this->info('PHPStan installed successfully (existing configuration preserved).'),
+            'skipped_missing_template' => $this->warning(
+                'PHPStan package installed, but configuration was not created (template missing). Add phpstan.neon manually.'
+            ),
+            'failed' => $this->warning('PHPStan package installed, but configuration failed.'),
+        };
     }
-    
+
     /**
-     * Install PHPUnit
+     * Install PHPUnit (F-74 — accurate package vs configuration status).
      */
     public function installPhpunit(): void
     {
         try {
-            $this->info("Installing PHPUnit...");
+            $this->info('Installing PHPUnit...');
             $this->runComposerCommand('require --dev phpunit/phpunit');
-            $this->createPhpunitConfig();
-            $this->info("PHPUnit installed successfully!");
-        } catch (\Exception $e) {
-            $this->warning("PHPUnit installation failed: " . $e->getMessage());
+        } catch (\Throwable $e) {
+            $this->warning('PHPUnit package installation failed: ' . $e->getMessage());
+
+            return;
         }
+
+        try {
+            $outcome = $this->createPhpunitConfig();
+        } catch (\Throwable $e) {
+            $this->warning('PHPUnit package installed, but configuration failed: ' . $e->getMessage());
+
+            return;
+        }
+
+        match ($outcome) {
+            'created' => $this->info('PHPUnit installed successfully (configuration created).'),
+            'preserved' => $this->info('PHPUnit installed successfully (existing configuration preserved).'),
+            'failed' => $this->warning('PHPUnit package installed, but configuration failed.'),
+        };
     }
-    
+
     /**
-     * Install Pest
+     * Install Pest (F-72 / F-74 — package may succeed while init is safely skipped).
      */
     public function installPest(): void
     {
         try {
-            $this->info("Installing Pest...");
+            $this->info('Installing Pest...');
             $this->runComposerCommand('require --dev pestphp/pest');
-            $this->initializePest();
-            $this->info("Pest installed successfully!");
-        } catch (\Exception $e) {
-            $this->warning("Pest installation failed: " . $e->getMessage());
+        } catch (\Throwable $e) {
+            $this->warning('Pest package installation failed: ' . $e->getMessage());
+
+            return;
         }
+
+        try {
+            $this->lastPestInitOutcome = null;
+            $this->initializePest();
+        } catch (\Throwable $e) {
+            $this->warning('Pest package installed, but initialization failed: ' . $e->getMessage());
+
+            return;
+        }
+
+        if ($this->lastPestInitOutcome === 'skipped') {
+            $this->info('Pest package installed; automatic initialization was skipped for safety.');
+            $this->emitPestManualGuidance();
+
+            return;
+        }
+
+        // 'initialized', or a subclass override that left outcome unset (compatible empty override).
+        $this->info('Pest installed successfully (initialized).');
     }
-    
+
     /**
-     * Run composer command
+     * Run a Composer subcommand (space-separated arguments after `composer`).
+     *
+     * Extension contract preserved: subclasses may override this method.
+     * Implementation uses argv {@see proc_open} (F-38) — no shell string, no parent chdir.
      */
     protected function runComposerCommand(string $command): void
     {
         $composerJsonPath = $this->basePath . '/composer.json';
-        if (!file_exists($composerJsonPath)) {
+        if (!is_file($composerJsonPath) || is_link($composerJsonPath)) {
             throw new \RuntimeException("composer.json not found. Please run 'composer init' first.");
         }
-        
-        // Add flags to prevent issues:
-        // --no-interaction: Don't ask questions
-        // --no-scripts: Don't run scripts (prevents binary file locking issues)
-        // --prefer-stable: Prefer stable versions (helps with alpha version conflicts)
-        $enhancedCommand = $command . ' --no-interaction --no-scripts --prefer-stable';
-        
-        $this->info("Running: composer {$enhancedCommand}");
-        $output = [];
-        $returnCode = 0;
-        
-        $currentDir = getcwd();
-        if ($currentDir === false) {
-            throw new \RuntimeException('Could not get current directory');
-        }
-        if (chdir($this->basePath) === false) {
-            throw new \RuntimeException("Could not change to directory: {$this->basePath}");
+
+        $args = $this->tokenizeComposerArguments($command);
+        $args = array_merge($args, ['--no-interaction', '--no-scripts', '--prefer-stable']);
+
+        $invocation = $this->resolveComposerInvocation();
+        if ($invocation === null) {
+            throw new \RuntimeException(
+                'Composer is not available. Install Composer or set COMPOSER_BINARY to an executable path.'
+            );
         }
 
-        exec("composer {$enhancedCommand} 2>&1", $output, $returnCode);
-
-        if (chdir($currentDir) === false) {
-            throw new \RuntimeException("Could not restore directory: {$currentDir}");
-        }
-        
-        if ($returnCode !== 0) {
-            $this->handleComposerFailure($output, $command);
+        $this->info('Running: composer ' . implode(' ', $args));
+        $code = $this->runArgvProcess(array_merge($invocation, $args), $this->basePath);
+        if ($code !== 0) {
+            $this->reportComposerFailure($command, $code);
         }
     }
 
     /**
+     * @param list<string> $command argv including executable
+     */
+    protected function runArgvProcess(array $command, string $cwd): int
+    {
+        if ($command === []) {
+            return 127;
+        }
+        if ($cwd === '' || !is_dir($cwd)) {
+            throw new \RuntimeException('Project directory is not available for subprocess execution');
+        }
+
+        $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['file', $nullDevice, 'w'],
+            2 => ['file', $nullDevice, 'w'],
+        ];
+
+        $parentCwd = getcwd();
+        $proc = @proc_open(
+            $command,
+            $descriptors,
+            $pipes,
+            $cwd,
+            null,
+            ['bypass_shell' => true]
+        );
+        if (!is_resource($proc)) {
+            throw new \RuntimeException('Failed to start subprocess');
+        }
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+        $code = proc_close($proc);
+
+        // Parent CWD must remain unchanged (defense in depth; proc_open should not alter it).
+        if ($parentCwd !== false) {
+            $after = getcwd();
+            if ($after !== false && $after !== $parentCwd) {
+                @chdir($parentCwd);
+                throw new \RuntimeException('Parent working directory changed unexpectedly during subprocess');
+            }
+        }
+
+        return $code;
+    }
+
+    /**
+     * Resolve Composer as an argv prefix. COMPOSER_BINARY is a path only (never a shell command).
+     * An explicitly invalid COMPOSER_BINARY does not fall back to PATH discovery.
+     *
+     * @return list<string>|null
+     */
+    protected function resolveComposerInvocation(): ?array
+    {
+        if ($this->composerInvocation !== null) {
+            return $this->composerInvocation;
+        }
+
+        $envBinary = getenv('COMPOSER_BINARY');
+        if (is_string($envBinary) && $envBinary !== '') {
+            $fromEnv = $this->normalizeComposerPath($envBinary);
+            if ($fromEnv === null || !$this->isUsableComposerInvocation($fromEnv)) {
+                return null;
+            }
+            $this->composerInvocation = $fromEnv;
+
+            return $this->composerInvocation;
+        }
+
+        $candidates = PHP_OS_FAMILY === 'Windows'
+            ? ['composer.bat', 'composer.cmd', 'composer', 'composer.phar']
+            : ['composer', 'composer.phar'];
+
+        foreach ($candidates as $candidate) {
+            $invocation = $this->normalizeComposerPath($candidate);
+            if ($invocation !== null && $this->isUsableComposerInvocation($invocation)) {
+                $this->composerInvocation = $invocation;
+
+                return $this->composerInvocation;
+            }
+        }
+
+        $projectPhar = $this->basePath . DIRECTORY_SEPARATOR . 'composer.phar';
+        $invocation = $this->normalizeComposerPath($projectPhar);
+        if ($invocation !== null && $this->isUsableComposerInvocation($invocation)) {
+            $this->composerInvocation = $invocation;
+
+            return $this->composerInvocation;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    protected function normalizeComposerPath(string $candidate): ?array
+    {
+        $trimmed = trim($candidate);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (preg_match('/[;|&<>`$()\n\r]/', $trimmed) === 1) {
+            return null;
+        }
+        if (preg_match('/(^|\s)--/', $trimmed) === 1) {
+            return null;
+        }
+
+        $path = $trimmed;
+        $knownLaunchers = ['composer', 'composer.bat', 'composer.cmd'];
+        if (!$this->isAbsolutePath($path)) {
+            if (in_array(strtolower($path), $knownLaunchers, true)) {
+                return [$path];
+            }
+            $path = $this->basePath . DIRECTORY_SEPARATOR . $path;
+        }
+
+        if (str_ends_with(strtolower($path), '.phar')) {
+            if (!is_file($path) || !is_readable($path)) {
+                return null;
+            }
+
+            return [PHP_BINARY, $path];
+        }
+
+        if ((!is_file($path) && !is_link($path)) || !is_readable($path)) {
+            if (in_array(strtolower(basename($path)), $knownLaunchers, true)
+                && !str_contains($trimmed, '/')
+                && !str_contains($trimmed, '\\')) {
+                return [$trimmed];
+            }
+
+            return null;
+        }
+
+        return [$path];
+    }
+
+    /**
+     * @param list<string> $invocation
+     */
+    protected function isUsableComposerInvocation(array $invocation): bool
+    {
+        try {
+            return $this->runArgvProcess(
+                array_merge($invocation, ['--no-interaction', '--version']),
+                $this->basePath !== '' && is_dir($this->basePath) ? $this->basePath : (getcwd() ?: sys_get_temp_dir())
+            ) === 0;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function isAbsolutePath(string $path): bool
+    {
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\')) {
+            return true;
+        }
+
+        return (bool) preg_match('#^[A-Za-z]:[\\\\/]#', $path);
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function tokenizeComposerArguments(string $command): array
+    {
+        $trimmed = trim($command);
+        if ($trimmed === '') {
+            throw new \RuntimeException('Empty Composer command');
+        }
+        if (preg_match('/[;|&<>`$()\n\r]/', $trimmed) === 1) {
+            throw new \RuntimeException('Unsupported characters in Composer arguments');
+        }
+        $parts = preg_split('/\s+/', $trimmed) ?: [];
+        $args = [];
+        foreach ($parts as $part) {
+            if ($part === '') {
+                continue;
+            }
+            $args[] = $part;
+        }
+        if ($args === []) {
+            throw new \RuntimeException('Empty Composer command');
+        }
+
+        return $args;
+    }
+
+    /**
+     * Bridge exit status into the historical protected failure hook without leaking diagnostics.
+     */
+    private function reportComposerFailure(string $command, int $exitCode): void
+    {
+        $this->lastComposerExitCode = $exitCode;
+        $this->handleComposerFailure(
+            ['Composer exited with status ' . $exitCode . ' (diagnostics suppressed)'],
+            $command
+        );
+    }
+
+    /**
+     * Report Composer failure without echoing raw Composer diagnostics (F-38 / F-73).
+     *
+     * Protected signature preserved: subclasses may override `(array $output, string $command)`.
+     * `$output` intentionally carries only sanitized placeholder lines — never raw Composer stderr.
+     *
      * @param array<int, string> $output
      */
     protected function handleComposerFailure(array $output, string $command): void
     {
-        $this->warning('Failed to run composer command. Error output:');
-        foreach ($output as $line) {
-            $this->write("  {$line}\n", CliColor::Red);
-        }
-
-        $errorText = implode("\n", $output);
+        $exitCode = $this->lastComposerExitCode;
+        $this->warning('Failed to run Composer command (exit ' . $exitCode . ').');
 
         $packageName = '';
-        if (preg_match('/require\s+--dev\s+([^\s]+)/', $command, $matches)) {
+        if (preg_match('/require\s+--dev\s+([^\s]+)/', $command, $matches) === 1) {
             $packageName = $matches[1];
         }
 
-        if (strpos($errorText, 'Permission denied') !== false || strpos($errorText, 'Failed to open stream') !== false) {
-            $this->info("\nPermission Issue Detected:");
-            $this->info('   The vendor/bin/gemvc file might be locked or in use.');
-            $this->info('   Solutions:');
-            $this->info('   1. Close any terminals/processes using the gemvc command');
-            $this->info('   2. Run this terminal as Administrator');
-            if ($packageName) {
-                $this->info("   3. Manually install: composer require --dev {$packageName}");
-            }
+        $this->info('Composer diagnostics were not echoed to avoid leaking sensitive configuration.');
+        $this->info('Suggestions:');
+        $this->info('   1. Verify Composer works in the project root');
+        $this->info('   2. Resolve dependency conflicts, then retry');
+        if ($packageName !== '') {
+            $this->info('   3. Or install manually: composer require --dev ' . $packageName);
         }
 
-        if (strpos($errorText, 'Downgrading') !== false || strpos($errorText, 'version conflict') !== false) {
-            $this->info("\nVersion Conflict Detected:");
-            $this->info("   There's a version conflict with gemvc/library.");
-            $this->info('   Solutions:');
-            $this->info('   1. Update gemvc/library first: composer update gemvc/library');
-            if ($packageName) {
-                $this->info("   2. Or manually install: composer require --dev {$packageName} --with-all-dependencies");
-            }
-        }
+        // Preserve parameter for override compatibility; do not print raw diagnostic payloads.
+        unset($output);
 
         throw new \RuntimeException('Composer command failed');
     }
-    
+
     /**
-     * Copy PHPStan configuration
+     * Copy PHPStan configuration (preserve existing / refuse symlink / exclusive create).
+     *
+     * @return 'created'|'preserved'|'failed'|'skipped_missing_template'
      */
-    protected function copyPhpstanConfig(): void
+    protected function copyPhpstanConfig(): string
     {
         $sourceConfig = $this->packagePath . '/src/startup/common/phpstan.neon';
         $targetConfig = $this->basePath . '/phpstan.neon';
-        
-        if (!file_exists($sourceConfig)) {
-            $this->warning("PHPStan configuration template not found: {$sourceConfig}");
-            return;
+
+        if (!is_file($sourceConfig) || is_link($sourceConfig)) {
+            $this->warning('PHPStan configuration template not found: ' . $sourceConfig);
+
+            return 'skipped_missing_template';
         }
-        
-        // If file already exists, skip copying to avoid overwriting user's custom config
-        if (file_exists($targetConfig)) {
-            $this->info("PHPStan configuration already exists: {$targetConfig}");
-            return;
+
+        $sourceContent = file_get_contents($sourceConfig);
+        if ($sourceContent === false) {
+            throw new \RuntimeException('Failed to read PHPStan configuration template');
         }
-        
-        if (!copy($sourceConfig, $targetConfig)) {
-            throw new \RuntimeException("Failed to copy PHPStan configuration file");
+
+        $outcome = $this->writeNewConfigFile(
+            $targetConfig,
+            $sourceContent,
+            'PHPStan configuration'
+        );
+        if ($outcome === 'created') {
+            $this->info('PHPStan configuration copied: ' . $targetConfig);
         }
-        
-        $this->info("PHPStan configuration copied: {$targetConfig}");
+
+        return $outcome;
     }
-    
-    /**
-     * Create PHPUnit configuration
-     */
+
     protected function getPhpunitConfigTemplate(): string
     {
         return '<?xml version="1.0" encoding="UTF-8"?>
@@ -308,74 +584,296 @@ class OptionalToolsInstaller extends Command
 </phpunit>';
     }
 
-    protected function createPhpunitConfig(): void
+    /**
+     * @return 'created'|'preserved'|'failed'
+     */
+    protected function createPhpunitConfig(): string
     {
         $targetConfig = $this->basePath . '/phpunit.xml';
+        $outcome = $this->writeNewConfigFile(
+            $targetConfig,
+            $this->getPhpunitConfigTemplate(),
+            'PHPUnit configuration'
+        );
+        if ($outcome === 'created') {
+            $this->info('PHPUnit configuration created: ' . $targetConfig);
+        }
 
-        if (file_exists($targetConfig)) {
-            $this->info("PHPUnit configuration already exists: {$targetConfig}");
+        if ($outcome !== 'failed') {
+            $testsDir = $this->basePath . '/tests';
+            $this->createDirectoryIfNotExists($testsDir);
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * @return 'created'|'preserved'|'failed'
+     */
+    protected function writeNewConfigFile(string $path, string $content, string $label): string
+    {
+        if (is_link($path)) {
+            $this->warning("Preserved existing {$label} symlink (not modified): {$path}");
+
+            return 'preserved';
+        }
+        if (file_exists($path)) {
+            if (!is_file($path)) {
+                $this->warning("Refusing {$label}: destination exists and is not a regular file: {$path}");
+
+                return 'failed';
+            }
+            $this->info("{$label} already exists: {$path}");
+
+            return 'preserved';
+        }
+
+        if (!$this->writeExclusiveFile($path, $content)) {
+            throw new \RuntimeException("Failed to create {$label} file");
+        }
+
+        return 'created';
+    }
+
+    /**
+     * Exclusive create + verify (F-39 / F-75). Never truncates an existing path.
+     * Cleanup unlinks only when the path still refers to the inode this operation created.
+     */
+    protected function writeExclusiveFile(string $path, string $content): bool
+    {
+        if (is_link($path) || file_exists($path)) {
+            return false;
+        }
+
+        $handle = @fopen($path, 'x');
+        if ($handle === false) {
+            return false;
+        }
+
+        $identity = $this->fileIdentity($path);
+        $this->afterExclusiveOpen($path, $handle);
+
+        $written = $this->exclusiveWriteChunk($handle, $content);
+        $closed = fclose($handle);
+        if ($written === false || $written !== strlen($content) || !$closed) {
+            $this->beforeExclusiveCleanup($path);
+            $this->unlinkOwnedExclusiveCreate($path, $identity);
+
+            return false;
+        }
+
+        $verify = @file_get_contents($path);
+        if ($verify === false || $verify !== $content) {
+            $this->beforeExclusiveCleanup($path);
+            $this->unlinkOwnedExclusiveCreate($path, $identity);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param resource $handle
+     *
+     * @internal Minimal fault-injection seam for incomplete-write regressions (F-75).
+     */
+    protected function exclusiveWriteChunk($handle, string $content): int|false
+    {
+        return fwrite($handle, $content);
+    }
+
+    /**
+     * @param resource $handle
+     *
+     * @internal Optional post-open hook for tests; production no-op.
+     */
+    protected function afterExclusiveOpen(string $path, $handle): void
+    {
+    }
+
+    /**
+     * @internal Called after a failed exclusive write/close/verify, before owned cleanup (F-75).
+     */
+    protected function beforeExclusiveCleanup(string $path): void
+    {
+    }
+
+    /**
+     * @return array{dev: int|string, ino: int|string}|null
+     */
+    private function fileIdentity(string $path): ?array
+    {
+        $stat = @lstat($path);
+        if ($stat === false) {
+            return null;
+        }
+
+        return ['dev' => $stat['dev'], 'ino' => $stat['ino']];
+    }
+
+    /**
+     * @param array{dev: int|string, ino: int|string}|null $identityAtCreate
+     */
+    private function unlinkOwnedExclusiveCreate(string $path, ?array $identityAtCreate): void
+    {
+        if ($identityAtCreate === null) {
+            // Ownership cannot be established — leave the path and report failure to the caller.
             return;
         }
-
-        if (!file_put_contents($targetConfig, $this->getPhpunitConfigTemplate())) {
-            throw new \RuntimeException("Failed to create PHPUnit configuration file");
+        if (is_link($path)) {
+            return;
         }
-        
-        $this->info("PHPUnit configuration created: {$targetConfig}");
-        
-        // Create tests directory
-        $testsDir = $this->basePath . '/tests';
-        $this->createDirectoryIfNotExists($testsDir);
+        $now = $this->fileIdentity($path);
+        if ($now === null) {
+            return;
+        }
+        if ($now['dev'] !== $identityAtCreate['dev'] || $now['ino'] !== $identityAtCreate['ino']) {
+            return;
+        }
+        @unlink($path);
     }
-    
+
     /**
-     * Initialize Pest
+     * Initialize Pest via project vendor binary (argv proc_open; no parent chdir).
+     * F-72: refuse when tests/ is non-empty, a symlink, or otherwise unsafe.
+     * Outcome recorded in {@see $lastPestInitOutcome} for accurate install messaging (F-74).
      */
     protected function initializePest(): void
     {
-        $this->info("Initializing Pest...");
-        
-        $currentDir = getcwd();
-        if ($currentDir === false) {
-            throw new \RuntimeException("Could not get current directory");
-        }
-        if (chdir($this->basePath) === false) {
-            throw new \RuntimeException("Could not change to directory: {$this->basePath}");
-        }
-        
-        $output = [];
-        $returnCode = 0;
-        exec('./vendor/bin/pest --init 2>&1', $output, $returnCode);
-        
-        if (chdir($currentDir) === false) {
-            throw new \RuntimeException("Could not restore directory: {$currentDir}");
-        }
-        
-        if ($returnCode !== 0) {
-            $this->warning("Failed to initialize Pest. Error output:");
-            foreach ($output as $line) {
-                $this->write("  {$line}\n", CliColor::Red);
+        $this->info('Initializing Pest...');
+
+        $markers = [
+            $this->basePath . '/Pest.php',
+            $this->basePath . '/tests/Pest.php',
+        ];
+        foreach ($markers as $marker) {
+            if (file_exists($marker) || is_link($marker)) {
+                $this->info("Pest appears already initialized ({$marker}); skipping pest --init");
+                $this->emitPestManualGuidance();
+                $this->lastPestInitOutcome = 'skipped';
+
+                return;
             }
-            throw new \RuntimeException("Pest initialization failed");
         }
-        
-        $this->info("Pest initialized successfully!");
+
+        foreach (['/phpunit.xml', '/phpunit.xml.dist'] as $rel) {
+            $cfg = $this->basePath . $rel;
+            if (file_exists($cfg) || is_link($cfg)) {
+                $this->warning(
+                    "Skipping pest --init because {$cfg} already exists (refusing to modify existing test configuration)"
+                );
+                $this->emitPestManualGuidance();
+                $this->lastPestInitOutcome = 'skipped';
+
+                return;
+            }
+        }
+
+        $testsDir = $this->basePath . '/tests';
+        if (!$this->isTestsDirectorySafeForPestInit($testsDir)) {
+            $this->emitPestManualGuidance();
+            $this->lastPestInitOutcome = 'skipped';
+
+            return;
+        }
+
+        $pestBin = $this->basePath . '/vendor/bin/pest';
+        if (PHP_OS_FAMILY === 'Windows') {
+            $bat = $this->basePath . '/vendor/bin/pest.bat';
+            if (is_file($bat)) {
+                $pestBin = $bat;
+            }
+        }
+        if (!is_file($pestBin) && !is_link($pestBin)) {
+            throw new \RuntimeException('Pest binary not found at vendor/bin/pest');
+        }
+
+        $cmd = [PHP_BINARY, $pestBin, '--init'];
+        if (str_ends_with(strtolower($pestBin), '.bat') || str_ends_with(strtolower($pestBin), '.cmd')) {
+            $cmd = [$pestBin, '--init'];
+        }
+
+        $code = $this->runArgvProcess($cmd, $this->basePath);
+        if ($code !== 0) {
+            $this->warning('Failed to initialize Pest (exit ' . $code . ').');
+            throw new \RuntimeException('Pest initialization failed');
+        }
+
+        $this->info('Pest initialized successfully!');
+        $this->lastPestInitOutcome = 'initialized';
     }
-    
+
     /**
-     * Create a single directory with proper error handling
+     * Absent or empty regular directory only — never claim Pest.php/phpunit.xml alone protect tests.
+     */
+    private function isTestsDirectorySafeForPestInit(string $testsDir): bool
+    {
+        if (is_link($testsDir)) {
+            $this->warning(
+                "Skipping pest --init because tests path is a symlink (not modified): {$testsDir}"
+            );
+
+            return false;
+        }
+        if (file_exists($testsDir) && !is_dir($testsDir)) {
+            $this->warning(
+                "Skipping pest --init because tests path exists and is not a directory: {$testsDir}"
+            );
+
+            return false;
+        }
+        if (!is_dir($testsDir)) {
+            return true;
+        }
+
+        $listing = @scandir($testsDir);
+        if ($listing === false) {
+            $this->warning("Skipping pest --init because tests directory could not be read: {$testsDir}");
+
+            return false;
+        }
+        $entries = array_values(array_diff($listing, ['.', '..']));
+        if ($entries !== []) {
+            $this->warning(
+                "Skipping pest --init because tests directory is not empty (preserving existing test files): {$testsDir}"
+            );
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private function emitPestManualGuidance(): void
+    {
+        $this->info(
+            'Configure Pest manually after reviewing existing tests: ./vendor/bin/pest --init'
+            . ' (see https://pestphp.com/docs/installation)'
+        );
+    }
+
+    /**
+     * Create a single directory with proper error handling.
      */
     protected function createDirectoryIfNotExists(string $path): void
     {
+        if (is_link($path)) {
+            throw new \RuntimeException("Refusing to treat symlink as directory: {$path}");
+        }
         if (is_dir($path)) {
             $this->info("Directory already exists: {$path}");
+
             return;
         }
-        
-        if (!@mkdir($path, 0755, true)) {
+        if (file_exists($path)) {
+            throw new \RuntimeException("Failed to create directory; path exists and is not a directory: {$path}");
+        }
+
+        if (!@mkdir($path, 0755, true) && !is_dir($path)) {
             throw new \RuntimeException("Failed to create directory: {$path}");
         }
-        
+
         $this->info("Created directory: {$path}");
     }
 }
