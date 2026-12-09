@@ -53,6 +53,21 @@ vendor/bin/gemvc db:unique users/email
 
 Pairs with `gemvc/library` **^5.11** `ViewTable` + `db:migrate` for creating views. This package does **not** hard-require library dialects; it uses raw SQL + `resolveDriver()`.
 
+### SQLite `db:init`
+
+- Does **not** use a server root connection.
+- Creates or verifies an on-disk file via PDO SQLite (`PRAGMA schema_version`).
+- Never truncates an existing database file.
+- Does **not** delete empty or failed files unless exclusive ownership is proven (a failed create may leave an empty file).
+- Rejects `:memory:`, URI-style names, destination symlinks, directories, missing/inaccessible parents, and control characters.
+- Relative paths: parent directory is checked via `realpath` so intermediate ancestor symlinks that escape the project root are refused. Absolute paths keep OS path semantics (no POSIX backslash→separator rewriting).
+- Path contract (aligned with library `DbConnect::connectSqlite`): absolute `DB_NAME` is used as-is in the PDO DSN;
+  relative `DB_NAME` is **CWD-relative**. Run `db:init` from the project root (or use an absolute path).
+  If CWD is not the project root, `db:init` fails explicitly instead of writing a divergent file.
+- New files follow the process umask; mode `0600` is not forced (CLI and PHP runtime users may differ).
+- Concurrent malicious filesystem races are out of scope.
+- Broader project-root path resolution for runtime `connect()` remains a separate library finding.
+
 ### Other limitations
 
 - SQLite has no native `ALTER TABLE ... ADD CONSTRAINT`; `db:unique` falls back to `CREATE UNIQUE INDEX`.
