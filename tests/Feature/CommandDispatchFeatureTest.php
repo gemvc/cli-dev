@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Gemvc\CliDev\Tests\Feature;
 
-use Gemvc\CLI\CommandCategories;
+use Gemvc\CLI\DevCommandCategories;
 use Gemvc\CliDev\Tests\Support\FeatureTestCase;
 
 final class CommandDispatchFeatureTest extends FeatureTestCase
@@ -12,7 +12,7 @@ final class CommandDispatchFeatureTest extends FeatureTestCase
     public function testAllDevCommandsAreRegistered(): void
     {
         $commands = [];
-        foreach (CommandCategories::CATEGORIES as $group) {
+        foreach (DevCommandCategories::CATEGORIES as $group) {
             foreach (array_keys($group) as $command) {
                 $commands[] = $command;
             }
@@ -21,10 +21,10 @@ final class CommandDispatchFeatureTest extends FeatureTestCase
         $this->assertCount(12, $commands);
 
         foreach ($commands as $command) {
-            $class = CommandCategories::getCommandClass($command);
+            $class = DevCommandCategories::getCommandClass($command);
             $this->assertNotSame('', $class, "Missing class mapping for {$command}");
-            $this->assertNotSame('', CommandCategories::getDescription($command));
-            $this->assertNotSame('Other', CommandCategories::getCategory($command));
+            $this->assertNotSame('', DevCommandCategories::getDescription($command));
+            $this->assertNotSame('Other', DevCommandCategories::getCategory($command));
         }
     }
 
@@ -36,11 +36,11 @@ final class CommandDispatchFeatureTest extends FeatureTestCase
 
     public function testCommandExamplesAndUnknownMetadata(): void
     {
-        $this->assertSame('Other', CommandCategories::getCategory('unknown:cmd'));
-        $this->assertSame('', CommandCategories::getDescription('unknown:cmd'));
-        $this->assertSame('', CommandCategories::getCommandClass('init'));
+        $this->assertSame('Other', DevCommandCategories::getCategory('unknown:cmd'));
+        $this->assertSame('', DevCommandCategories::getDescription('unknown:cmd'));
+        $this->assertSame('', DevCommandCategories::getCommandClass('init'));
 
-        $examples = CommandCategories::getExamples();
+        $examples = DevCommandCategories::getExamples();
         $this->assertIsArray($examples['create:service']);
         $this->assertSame('vendor/bin/gemvc admin:setadmin', $examples['admin:setadmin']);
     }

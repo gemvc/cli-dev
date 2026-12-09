@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Gemvc\CliDev\Tests\Support;
 
-use Gemvc\CLI\CommandCategories;
+use Gemvc\CLI\DevCommandCategories;
 use Gemvc\CliDev\Tests\Support\Commands\TestableAdminSetpassword;
 use Gemvc\CliDev\Tests\Support\Commands\TestableCreateController;
 use Gemvc\CliDev\Tests\Support\Commands\TestableCreateCrud;
@@ -26,7 +26,7 @@ final class CommandRunner
      */
     public function run(string $commandName, array $args = [], array $options = []): CliRunResult
     {
-        $shortClass = CommandCategories::getCommandClass($commandName);
+        $shortClass = DevCommandCategories::getCommandClass($commandName);
         if ($shortClass === '') {
             throw new \InvalidArgumentException("Unknown command: {$commandName}");
         }

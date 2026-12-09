@@ -4,6 +4,42 @@ Commands in this package extend `vendor/bin/gemvc` when installed as a **dev dep
 
 Current package version: **1.3.0**.
 
+## Command metadata ownership (F-13) and API migration
+
+| FQCN | Owner | Purpose |
+|------|-------|---------|
+| `Gemvc\CLI\CommandCategories` | **gemvc/library** (canonical) | Core help categories + `getDevCommandHints()` for `bin/gemvc --help` |
+| `Gemvc\CLI\DevCommandCategories` | **gemvc/cli-dev** | Development command maps, descriptions, examples used by this package |
+
+### Potential backward-incompatible migration
+
+Earlier `gemvc/cli-dev` releases (including **1.3.0**) also defined `Gemvc\CLI\CommandCategories`,
+creating a duplicate fully qualified class name with the library. That duplicate is **removed**.
+
+If an external consumer imported cli-dev’s former metadata class by that FQCN, update references:
+
+```text
+Old (ambiguous / removed from cli-dev):  Gemvc\CLI\CommandCategories
+New (cli-dev metadata):                  Gemvc\CLI\DevCommandCategories
+```
+
+The library continues to own `Gemvc\CLI\CommandCategories`. Do **not** reintroduce a
+compatibility alias under that name — it would restore the autoload collision.
+
+Category constants, command mappings, descriptions, examples, and helpers are preserved on
+`DevCommandCategories` (same content as the former cli-dev class body).
+
+### Recommended semantic-versioning treatment
+
+Treat removal of the duplicate `Gemvc\CLI\CommandCategories` definition as a **minor**
+release for `gemvc/cli-dev` when the next package is published (for example **1.4.0**), with
+an explicit upgrade note. A major bump is not required solely for this rename because the
+FQCN was never uniquely owned by cli-dev under Composer (library normally won). Do not change
+package versions in this repository until a separate release approval.
+
+Help categories and developer hints for `bin/gemvc --help` remain library-owned — do not
+redefine `Gemvc\CLI\CommandCategories` here.
+
 ## Code generation
 
 ```bash

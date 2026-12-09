@@ -1,12 +1,17 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Gemvc\CLI;
 
 /**
  * Command metadata for gemvc/cli-dev (development commands only).
+ *
+ * F-13: uniquely named so it does not collide with the library-owned
+ * {@see CommandCategories} FQCN used by bin/gemvc help rendering.
  * Core commands (init, db:migrate) are documented in gemvc/library.
  */
-class CommandCategories
+class DevCommandCategories
 {
     public const CATEGORIES = [
         'Code Generation' => [
@@ -56,6 +61,7 @@ class CommandCategories
                 return $category;
             }
         }
+
         return 'Other';
     }
 
@@ -66,6 +72,7 @@ class CommandCategories
                 return $commands[$command];
             }
         }
+
         return '';
     }
 
