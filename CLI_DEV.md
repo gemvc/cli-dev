@@ -78,7 +78,8 @@ Trusted local operators only (filesystem + database credentials).
 (single-quoted when the password has no apostrophe; concatenated `'…'"'"'…'` segments when it does).
 Passwords with NUL/CR/LF are rejected. Leading/trailing spaces are preserved.
 Assignment updates use a statement scanner so text inside unrelated multiline values is not rewritten;
-keys are matched case-sensitively (`admin_password` is left alone).
+keys are matched case-sensitively (`admin_password` is left alone). When `ADMIN_PASSWORD` is absent it is
+appended at EOF (never spliced after `APP_ENV`), preserving all original bytes including inline comments.
 POSIX writes use an exclusive temp file at mode `0600`, then `rename`. Rename replaces the inode, so
 ownership becomes that of the temp file (usually the CLI user), not the previous owner. Intentionally
 read-only destinations and destination owners other than the current uid are refused when detectable.

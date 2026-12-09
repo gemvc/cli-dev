@@ -483,16 +483,37 @@ final class AdminSetpasswordTest extends CommandTestCase
         $this->assertStringNotContainsString('S3cr3t', $out);
     }
 
-    public function testMergeInsertsAfterAppEnvAndAppendsWithout(): void
+    public function testAppendsAdminPasswordWithoutSplicingAppEnv(): void
     {
         $command = $this->makeCommand(AdminSetpassword::class, [], []);
         $merged = $this->invokeMethod($command, 'mergeAdminPassword', ["APP_ENV=dev\nOTHER=1\n", 'secret']);
         $this->assertIsString($merged);
-        $this->assertMatchesRegularExpression("/APP_ENV=dev\nADMIN_PASSWORD='secret'\nOTHER=1\n/", $merged);
+        $this->assertSame("APP_ENV=dev\nOTHER=1\nADMIN_PASSWORD='secret'\n", $merged);
 
         $merged2 = $this->invokeMethod($command, 'mergeAdminPassword', ["OTHER=value\n", 'secret']);
         $this->assertIsString($merged2);
-        $this->assertStringContainsString("ADMIN_PASSWORD='secret'", $merged2);
+        $this->assertSame("OTHER=value\nADMIN_PASSWORD='secret'\n", $merged2);
+    }
+
+    public function testAppEnvInlineCommentAndFollowingDbSettingsPreserved(): void
+    {
+        $path = $this->projectRoot . '/.env';
+        $original = "APP_ENV=dev # local\nDB_HOST=localhost\nDB_NAME=app\nDB_USER=root\nDB_PASSWORD=s3cret\n";
+        file_put_contents($path, $original);
+        $command = $this->makeCommand(AdminSetpassword::class, [], []);
+        $this->assertTrue($this->invokeMethod($command, 'updateEnvFile', [$path, 'newpass']));
+
+        $content = (string) file_get_contents($path);
+        $this->assertStringStartsWith($original, $content);
+        $this->assertSame($original . "ADMIN_PASSWORD='newpass'\n", $content);
+
+        $parsed = $this->dotenvParse($content);
+        $this->assertSame('dev', $parsed['APP_ENV']);
+        $this->assertSame('localhost', $parsed['DB_HOST']);
+        $this->assertSame('app', $parsed['DB_NAME']);
+        $this->assertSame('root', $parsed['DB_USER']);
+        $this->assertSame('s3cret', $parsed['DB_PASSWORD']);
+        $this->assertSame('newpass', $parsed['ADMIN_PASSWORD']);
     }
 
     public function testCrLfFilePreservedOnReplaceWithoutDuplicatingCr(): void
@@ -503,11 +524,12 @@ final class AdminSetpasswordTest extends CommandTestCase
         $this->assertTrue($this->invokeMethod($command, 'updateEnvFile', [$path, 'x']));
         $content = (string) file_get_contents($path);
         $this->assertStringContainsString("\r\n", $content);
-        $this->assertFalse(str_contains($content, "\r\r"), 'CRLF insert must not duplicate CR');
-        $this->assertSame("APP_ENV=dev\r\nADMIN_PASSWORD='x'\r\nOTHER=1\r\n", $content);
+        $this->assertFalse(str_contains($content, "\r\r"), 'CRLF append must not duplicate CR');
+        $this->assertSame("APP_ENV=dev\r\nOTHER=1\r\nADMIN_PASSWORD='x'\r\n", $content);
         $normalized = str_replace("\r\n", "\n", $content);
         $this->assertSame('x', $this->dotenvParse($normalized)['ADMIN_PASSWORD']);
         $this->assertSame('1', $this->dotenvParse($normalized)['OTHER']);
+        $this->assertSame('dev', $this->dotenvParse($normalized)['APP_ENV']);
     }
 
     public function testProjectHelperLoadEnvRoundTripWhenAvailable(): void

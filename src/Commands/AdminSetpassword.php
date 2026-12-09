@@ -133,14 +133,10 @@ class AdminSetpassword extends Command
 
         /** @var list<array{name: string, start: int, end: int}> $adminSpans */
         $adminSpans = [];
-        $appEnvEnd = null;
         foreach ($scan as $stmt) {
             // Exact key match only (Symfony Dotenv keys are case-sensitive).
             if ($stmt['name'] === 'ADMIN_PASSWORD') {
                 $adminSpans[] = $stmt;
-            }
-            if ($appEnvEnd === null && $stmt['name'] === 'APP_ENV') {
-                $appEnvEnd = $stmt['end'];
             }
         }
 
@@ -154,26 +150,17 @@ class AdminSetpassword extends Command
             return $merged;
         }
 
-        return $this->insertAdminPasswordAssignment($envContent, $assignment, $appEnvEnd);
+        // Never splice mid-file (e.g. after APP_ENV): that truncates inline comments and
+        // following settings. Append only, preserving every original byte.
+        return $this->appendAdminPasswordAssignment($envContent, $assignment);
     }
 
     /**
-     * Insert ADMIN_PASSWORD after APP_ENV (when present) or append.
-     * Uses a single detected EOL; never duplicates CR bytes.
+     * Append ADMIN_PASSWORD at EOF. Preserves all original bytes; uses one detected EOL.
      */
-    protected function insertAdminPasswordAssignment(string $envContent, string $assignment, ?int $appEnvEnd): string
+    protected function appendAdminPasswordAssignment(string $envContent, string $assignment): string
     {
         $eol = $this->detectEol($envContent);
-
-        if ($appEnvEnd !== null) {
-            $afterEol = $this->consumeEol($envContent, $appEnvEnd);
-            if ($afterEol > $appEnvEnd) {
-                return substr($envContent, 0, $afterEol) . $assignment . $eol . substr($envContent, $afterEol);
-            }
-
-            // APP_ENV at EOF without trailing newline.
-            return substr($envContent, 0, $appEnvEnd) . $eol . $assignment . $eol;
-        }
 
         if ($envContent === '') {
             return $assignment . $eol;

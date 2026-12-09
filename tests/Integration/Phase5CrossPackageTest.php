@@ -138,16 +138,14 @@ PHP);
         $this->assertStringContainsString($cliDevRoot . '/src/Commands/AdminSetpassword.php', $result['stdout']);
     }
 
-    public function testLibraryDispatcherSetAdminSafetyAbortWithExistingUser(): void
+    public function testLibraryDispatcherSetAdminSafetyAbortWhenCountQueryFails(): void
     {
         $binGemvc = $this->libraryRoot . '/bin/gemvc';
         self::assertFileExists($binGemvc);
 
+        // Empty sqlite DB: users table absent → COUNT(*) fails → fail-closed (not "users already exist").
         $sqlite = $this->workDir . '/app.sqlite';
-        $pdo = new \PDO('sqlite:' . $sqlite);
-        $pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)');
-        $pdo->exec("INSERT INTO users (email) VALUES ('dummy-admin@example.test')");
-        unset($pdo);
+        touch($sqlite);
 
         file_put_contents($this->workDir . '/.env', implode("\n", [
             'APP_ENV=dev',
@@ -168,9 +166,7 @@ PHP);
         $libVendor = $this->libraryRoot . '/vendor/autoload.php';
         $workDir = $this->workDir;
         $cliDevRoot = $this->cliDevRoot;
-        $userCountBefore = (int) (new \PDO('sqlite:' . $sqlite))->query('SELECT COUNT(*) FROM users')->fetchColumn();
 
-        // Real library bin/gemvc after Composer + cli-dev prepend; pin ProjectHelper root to fixture.
         file_put_contents($wrapper, <<<PHP
 <?php
 declare(strict_types=1);
@@ -185,9 +181,6 @@ file_put_contents('{$originMarker}', (string) \$origin);
 \$rootProp = new ReflectionProperty(Gemvc\\Helper\\ProjectHelper::class, 'rootDir');
 \$rootProp->setValue(null, '{$workDir}');
 
-// Narrow subclass registered under the same FQCN is impossible; instead wrap via eval alias:
-// bin/gemvc instantiates SetAdmin — prove safety path by asserting abort text + unchanged DB.
-// Mark that the intended working-tree class is the one bin will load:
 if (!is_string(\$origin) || !str_starts_with(\$origin, '{$cliDevRoot}/src/Commands/')) {
     fwrite(STDERR, "SetAdmin origin mismatch\\n");
     exit(3);
@@ -197,7 +190,8 @@ file_put_contents('{$reachedMarker}', 'origin-ok');
 require '{$binGemvc}';
 PHP);
 
-        $result = $this->runBounded($wrapper, ['admin:setadmin'], '');
+        // Decline UserTable migrate prompt so COUNT runs against a missing table.
+        $result = $this->runBounded($wrapper, ['admin:setadmin'], "n\n");
         $combined = $result['stdout'] . $result['stderr'];
 
         $this->assertFileExists($originMarker);
@@ -207,13 +201,10 @@ PHP);
         $this->assertStringEndsWith('/SetAdmin.php', $origin);
 
         $this->assertNotSame(0, $result['exitCode'], $combined);
-        $this->assertStringContainsString('users already exist', $combined);
-        $this->assertStringContainsString('only be used when the users table is empty', $combined);
+        $this->assertStringContainsString('Could not verify whether users already exist', $combined);
+        $this->assertStringNotContainsString('users already exist in the database', $combined);
         $this->assertStringNotContainsString('SUCCESS: Admin user created', $combined);
         $this->assertStringNotContainsString('Enter admin name', $combined);
-
-        $userCountAfter = (int) (new \PDO('sqlite:' . $sqlite))->query('SELECT COUNT(*) FROM users')->fetchColumn();
-        $this->assertSame($userCountBefore, $userCountAfter, 'Administrator creation must not insert rows');
     }
 
     public function testPhase1bSourceMarkersRemainNonTerminating(): void
