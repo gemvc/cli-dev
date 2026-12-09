@@ -27,7 +27,8 @@ class DbInit extends Command
             }
 
             $this->initializeDatabase($pdo, $dbName);
-            $this->success("Database '{$dbName}' initialized successfully!");
+            // Non-terminating: allows nested use from SetAdmin (F-20); dispatcher maps execute() bool to exit code.
+            $this->success("Database '{$dbName}' initialized successfully!", false);
 
             return true;
         } catch (\Exception $e) {
