@@ -43,7 +43,8 @@ class DbInit extends Command
             $driver = $this->resolveDriver();
             $dbName = $this->resolveDatabaseName();
             if ($dbName === null) {
-                $this->error('Database name not found in environment variables');
+                // Soft-fail for nestable use from SetAdmin (F-02); dispatcher maps false → exit 1.
+                $this->warning('Database name not found in environment variables');
 
                 return false;
             }
@@ -70,7 +71,8 @@ class DbInit extends Command
 
             return true;
         } catch (\Exception $e) {
-            $this->error('Failed to initialize database: ' . $e->getMessage());
+            // Soft-fail for nestable use from SetAdmin (F-02); dispatcher maps false → exit 1.
+            $this->warning('Failed to initialize database: ' . $e->getMessage());
 
             return false;
         }
