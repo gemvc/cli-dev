@@ -2,7 +2,7 @@
 
 Commands in this package extend `vendor/bin/gemvc` when installed as a **dev dependency**.
 
-Current package version: **1.3.0**.
+Planned next package version: **2.0.0** (version derived from Git tags at publish time).
 
 ## Command metadata ownership (F-13) and API migration
 
@@ -31,11 +31,10 @@ Category constants, command mappings, descriptions, examples, and helpers are pr
 
 ### Recommended semantic-versioning treatment
 
-Treat removal of the duplicate `Gemvc\CLI\CommandCategories` definition as a **minor**
-release for `gemvc/cli-dev` when the next package is published (for example **1.4.0**), with
-an explicit upgrade note. A major bump is not required solely for this rename because the
-FQCN was never uniquely owned by cli-dev under Composer (library normally won). Do not change
-package versions in this repository until a separate release approval.
+Treat removal of the duplicate `Gemvc\CLI\CommandCategories` definition as a **major**
+release for `gemvc/cli-dev` (**2.0.0**): the class was a published public API without
+`@internal`. Upgrade note: switch imports to `DevCommandCategories`. Do not tag or publish
+until release approval.
 
 Help categories and developer hints for `bin/gemvc --help` remain library-owned — do not
 redefine `Gemvc\CLI\CommandCategories` here.

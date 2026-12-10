@@ -3,7 +3,6 @@
     "description": "GEMVC development CLI: codegen, admin tools, database introspection. Internal ecosystem package — install with --dev only.",
     "type": "library",
     "license": "MIT",
-    "version": "1.3.0",
     "archive": {
         "exclude": [
             "/tests",
@@ -31,10 +30,6 @@
     "support": {
         "issues": "https://github.com/gemvc/cli-dev/issues",
         "source": "https://github.com/gemvc/cli-dev"
-    },
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/gemvc/cli-dev.git"
     },
     "require": {
         "php": "^8.2",
@@ -65,7 +60,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "1.3.x-dev"
+            "dev-main": "2.0.x-dev"
         },
         "gemvc": {
             "cli-package": "dev",

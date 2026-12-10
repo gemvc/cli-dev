@@ -4,7 +4,7 @@ Development CLI commands for the [GEMVC](https://gemvc.de) framework.
 
 Composer package: `gemvc/cli-dev`  
 GitHub repo: [gemvc/cli-dev](https://github.com/gemvc/cli-dev)  
-Current package version: **1.3.0** (`composer.json`; publish/tag when releasing).
+Planned next package version: **2.0.0** (Git tag at publish time; no embedded `composer.json` version).
 
 > **WARNING**
 >
