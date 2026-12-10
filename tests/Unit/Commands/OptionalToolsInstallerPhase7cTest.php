@@ -653,6 +653,81 @@ final class OptionalToolsInstallerPhase7cTest extends CommandTestCase
         }
     }
 
+    public function testIncompleteWriteDoesNotDeleteSameSizeExternalReplacement(): void
+    {
+        // Same byte length as the incomplete exclusive write ("partial" = 7) — size alone
+        // must not prove ownership. Open-handle identity must preserve the replacement (F-132).
+        $replacementContent = 'REPLACE'; // strlen 7
+        $this->assertSame(7, strlen($replacementContent));
+        $installer = new class($this->projectRoot, $this->packagePath, $replacementContent) extends OptionalToolsInstaller {
+            use SuppressesCliExit;
+
+            public function __construct(
+                string $basePath,
+                string $packagePath,
+                private string $replacement
+            ) {
+                parent::__construct($basePath, $packagePath);
+            }
+
+            protected function exclusiveWriteChunk($handle, string $content): int|false
+            {
+                fwrite($handle, 'partial');
+
+                return 7;
+            }
+
+            protected function beforeExclusiveCleanup(string $path): void
+            {
+                @unlink($path);
+                file_put_contents($path, $this->replacement);
+            }
+        };
+
+        try {
+            $this->invokeMethod($installer, 'createPhpunitConfig');
+            $this->fail('expected exception');
+        } catch (\RuntimeException) {
+            $this->assertFileExists($this->projectRoot . '/phpunit.xml');
+            $this->assertSame($replacementContent, file_get_contents($this->projectRoot . '/phpunit.xml'));
+        }
+    }
+
+    public function testFalseWriteReturnDoesNotDeleteSameSizeExternalReplacement(): void
+    {
+        $replacementContent = 'XXXXXXX'; // 7 bytes
+        $installer = new class($this->projectRoot, $this->packagePath, $replacementContent) extends OptionalToolsInstaller {
+            use SuppressesCliExit;
+
+            public function __construct(
+                string $basePath,
+                string $packagePath,
+                private string $replacement
+            ) {
+                parent::__construct($basePath, $packagePath);
+            }
+
+            protected function exclusiveWriteChunk($handle, string $content): int|false
+            {
+                return false;
+            }
+
+            protected function beforeExclusiveCleanup(string $path): void
+            {
+                @unlink($path);
+                file_put_contents($path, $this->replacement);
+            }
+        };
+
+        try {
+            $this->invokeMethod($installer, 'createPhpunitConfig');
+            $this->fail('expected exception');
+        } catch (\RuntimeException) {
+            $this->assertFileExists($this->projectRoot . '/phpunit.xml');
+            $this->assertSame($replacementContent, file_get_contents($this->projectRoot . '/phpunit.xml'));
+        }
+    }
+
     public function testNoMutationOfUnrelatedFiles(): void
     {
         file_put_contents($this->projectRoot . '/composer.json', '{}');

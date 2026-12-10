@@ -773,9 +773,13 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
-     * Exclusive create + verify (F-39 / F-75 / F-79). Never truncates an existing path.
-     * Ownership for cleanup is taken from {@see fstat()} on the open handle, then verified
-     * against a fresh path {@see stat()} before unlink.
+     * Exclusive create + verify (F-39 / F-75 / F-79 / F-132). Never truncates an existing path.
+     *
+     * Ownership-sensitive cleanup keeps the exclusive-create handle open until the unlink
+     * decision completes. Path unlink is allowed only when the path still refers to the same
+     * inode as the open handle (and the create-time identity). Same-size inode reuse after an
+     * external unlink+recreate therefore preserves the replacement. When the handle is already
+     * closed and ownership cannot be re-established, the path is left untouched (fail closed).
      */
     protected function writeExclusiveFile(string $path, string $content): bool
     {
@@ -792,10 +796,21 @@ class OptionalToolsInstaller extends Command
         $this->afterExclusiveOpen($path, $handle);
 
         $written = $this->exclusiveWriteChunk($handle, $content);
-        $closed = fclose($handle);
-        if ($written === false || $written !== strlen($content) || !$closed) {
+        if ($written === false || $written !== strlen($content)) {
             $this->beforeExclusiveCleanup($path);
-            $this->unlinkOwnedExclusiveCreate($path, $identity);
+            $this->unlinkOwnedExclusiveCreate($path, $identity, $handle);
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+
+            return false;
+        }
+
+        $closed = fclose($handle);
+        if (!$closed) {
+            $this->beforeExclusiveCleanup($path);
+            // Handle no longer usable — refuse path cleanup without open-handle proof.
+            $this->unlinkOwnedExclusiveCreate($path, $identity, null);
 
             return false;
         }
@@ -803,7 +818,8 @@ class OptionalToolsInstaller extends Command
         $verify = @file_get_contents($path);
         if ($verify === false || $verify !== $content) {
             $this->beforeExclusiveCleanup($path);
-            $this->unlinkOwnedExclusiveCreate($path, $identity);
+            // Post-close verify failure: without an open handle, do not delete by path alone.
+            $this->unlinkOwnedExclusiveCreate($path, $identity, null);
 
             return false;
         }
@@ -855,25 +871,53 @@ class OptionalToolsInstaller extends Command
     }
 
     /**
+     * Delete the exclusive-create path only when open-handle ownership still matches the path.
+     *
+     * Prefer an open {@see $handle}: fstat(handle) must match create-time identity, and path
+     * stat must match that same inode. After an external unlink+recreate (including same-size
+     * replacements that reuse the inode number), the path inode differs from the still-open
+     * handle's orphaned inode — the replacement is preserved (F-132).
+     *
+     * Without a usable open handle, ownership cannot be proven safely → leave the path.
+     * Remaining TOCTOU: a replacement that occurs after this check and before unlink is not
+     * eliminated; this method does not claim to defeat arbitrary concurrent filesystem races.
+     *
      * @param array{dev: int|string, ino: int|string}|null $identityAtCreate from {@see handleIdentity()}
+     * @param resource|null $handle open exclusive-create handle, or null when unavailable
      */
-    private function unlinkOwnedExclusiveCreate(string $path, ?array $identityAtCreate): void
+    private function unlinkOwnedExclusiveCreate(string $path, ?array $identityAtCreate, $handle = null): void
     {
         if ($identityAtCreate === null) {
             // Ownership cannot be established — leave the path and report failure to the caller.
             return;
         }
+        if (!is_resource($handle)) {
+            // Fail closed: size/mtime/content alone are not ownership proof after close.
+            return;
+        }
         if (is_link($path)) {
             return;
         }
+
+        $handleStat = @fstat($handle);
+        if ($handleStat === false) {
+            return;
+        }
+        if ($handleStat['dev'] !== $identityAtCreate['dev'] || $handleStat['ino'] !== $identityAtCreate['ino']) {
+            return;
+        }
+
         clearstatcache(true, $path);
         $now = @stat($path);
         if ($now === false) {
+            // Path already gone (e.g. unlinked under us); nothing to remove at path.
             return;
         }
         if ($now['dev'] !== $identityAtCreate['dev'] || $now['ino'] !== $identityAtCreate['ino']) {
+            // Path points at a replacement (inode reuse possible) — preserve it.
             return;
         }
+
         @unlink($path);
     }
 
