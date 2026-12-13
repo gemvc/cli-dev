@@ -2,7 +2,7 @@
 
 Commands in this package extend `vendor/bin/gemvc` when installed as a **dev dependency**.
 
-Planned next package version: **2.0.0** (version derived from Git tags at publish time).
+Current package version: **2.0.0** (Git tag; no embedded `composer.json` version).
 
 ## Command metadata ownership (F-13) and API migration
 
